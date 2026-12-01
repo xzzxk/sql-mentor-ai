@@ -1,0 +1,411 @@
+import os, hashlib, secrets, time, json
+from contextlib import contextmanager, asynccontextmanager
+from fastapi import FastAPI, HTTPException, Header
+from pydantic import BaseModel, Field
+import mysql.connector
+import sqlite3
+from pathlib import Path
+from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse
+WEB_DEMO = os.getenv("WEB_DEMO") == "1"
+if WEB_DEMO:
+    from demo_db import connect as demo_connect
+from practice import TASKS, META, run_query, check
+from mentor_ai import advise
+from mysql_lab import run as run_lab
+if WEB_DEMO:
+    TASKS = [t for t in TASKS if t[0] < 19]
+
+@contextmanager
+def db():
+    if WEB_DEMO:
+        with demo_connect() as c:
+            yield c
+        return
+    conn = mysql.connector.connect(host=os.getenv('DB_HOST','localhost'), user='mentor', password=os.environ['DB_PASSWORD'], database=os.getenv('DB_NAME','sql_mentor_ai'))
+    cur = conn.cursor(dictionary=True)
+    try:
+        yield cur
+        conn.commit()
+    finally:
+        cur.close(); conn.close()
+
+def password_hash(password, salt):
+    return hashlib.scrypt(password.encode(), salt=bytes.fromhex(salt), n=16384, r=8, p=1).hex()
+
+@asynccontextmanager
+async def lifespan(app):
+    for attempt in range(30):
+        try:
+            with db() as c:
+                c.execute('CREATE TABLE IF NOT EXISTS users (id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(100) NOT NULL, email VARCHAR(254) UNIQUE NOT NULL, salt CHAR(32) NOT NULL, password_hash CHAR(128) NOT NULL, role VARCHAR(20) NOT NULL DEFAULT "student")')
+                c.execute('CREATE TABLE IF NOT EXISTS sessions (token_hash CHAR(64) PRIMARY KEY, user_id INT NOT NULL, expires BIGINT NOT NULL, FOREIGN KEY(user_id) REFERENCES users(id))')
+                c.execute('CREATE TABLE IF NOT EXISTS practice_attempts (id BIGINT AUTO_INCREMENT PRIMARY KEY, user_id INT NOT NULL, task_id INT NOT NULL, query_text TEXT NOT NULL, verdict VARCHAR(20) NOT NULL, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY(user_id) REFERENCES users(id))')
+                c.execute("CREATE TABLE IF NOT EXISTS teacher_reviews (attempt_id BIGINT PRIMARY KEY, teacher_id INT NOT NULL, score INT NOT NULL, feedback TEXT NOT NULL, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, FOREIGN KEY(attempt_id) REFERENCES practice_attempts(id), FOREIGN KEY(teacher_id) REFERENCES users(id))")
+                c.execute("CREATE TABLE IF NOT EXISTS review_criteria (attempt_id BIGINT PRIMARY KEY, criteria_json TEXT NOT NULL, FOREIGN KEY(attempt_id) REFERENCES teacher_reviews(attempt_id))")
+                c.execute("CREATE TABLE IF NOT EXISTS mentor_ai_log (id BIGINT AUTO_INCREMENT PRIMARY KEY, user_id INT NOT NULL, task_id INT NOT NULL, attempt_id BIGINT NULL, result_json TEXT NOT NULL, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY(user_id) REFERENCES users(id))")
+                c.execute("CREATE TABLE IF NOT EXISTS learning_groups (id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(100) UNIQUE NOT NULL)")
+                c.execute("CREATE TABLE IF NOT EXISTS admin_user_state (user_id INT PRIMARY KEY, blocked BOOLEAN NOT NULL DEFAULT FALSE, group_id INT NULL, FOREIGN KEY(user_id) REFERENCES users(id), FOREIGN KEY(group_id) REFERENCES learning_groups(id))")
+                c.execute("CREATE TABLE IF NOT EXISTS admin_audit (id BIGINT AUTO_INCREMENT PRIMARY KEY, actor_id INT NOT NULL, action VARCHAR(40) NOT NULL, detail VARCHAR(500) NOT NULL, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)")
+                c.execute("CREATE TABLE IF NOT EXISTS platform_settings (id INT PRIMARY KEY, llm_allowed BOOLEAN NOT NULL DEFAULT TRUE)")
+                c.execute("INSERT IGNORE INTO platform_settings(id,llm_allowed) VALUES(1,TRUE)")
+            break
+        except (mysql.connector.Error, sqlite3.Error):
+            if attempt == 29: raise
+            time.sleep(2)
+    yield
+
+app = FastAPI(title='SQL Mentor AI', lifespan=lifespan)
+class Register(BaseModel):
+    name: str = Field(min_length=1,max_length=100)
+    email: str = Field(min_length=3,max_length=254,pattern=r'^[^\s@]+@[^\s@]+\.[^\s@]+$')
+    password: str = Field(min_length=8,max_length=128)
+class Login(BaseModel):
+    email: str = Field(max_length=254)
+    password: str = Field(max_length=128)
+
+def digest(token): return hashlib.sha256(token.encode()).hexdigest()
+
+@app.get('/api/health')
+def health():
+    with db() as c: c.execute('SELECT 1'); c.fetchone()
+    return {'status':'ok'}
+
+@app.post('/api/register',status_code=201)
+def register(data:Register):
+    if WEB_DEMO and not data.email.lower().endswith('@example.invalid'):
+        raise HTTPException(422,'Для демо используйте вымышленный адрес вида student@example.invalid')
+    salt=secrets.token_hex(16)
+    try:
+        with db() as c:
+            c.execute('INSERT INTO users(name,email,salt,password_hash,role) VALUES(%s,%s,%s,%s,%s)',(data.name.strip(),data.email.lower().strip(),salt,password_hash(data.password,salt),'student'))
+    except (mysql.connector.IntegrityError, sqlite3.IntegrityError):
+        raise HTTPException(409,'Email уже зарегистрирован')
+    return {'message':'Аккаунт создан'}
+
+@app.post('/api/login')
+def login(data:Login):
+    with db() as c:
+        c.execute('SELECT * FROM users WHERE email=%s FOR UPDATE',(data.email.lower().strip(),)); u=c.fetchone()
+        if not u or not secrets.compare_digest(u['password_hash'],password_hash(data.password,u['salt'])): raise HTTPException(401,'Неверный email или пароль')
+        c.execute('SELECT blocked FROM admin_user_state WHERE user_id=%s',(u['id'],))
+        state=c.fetchone()
+        if state and state['blocked']: raise HTTPException(403,'Аккаунт заблокирован')
+        token=secrets.token_urlsafe(32)
+        c.execute('INSERT INTO sessions VALUES(%s,%s,%s)',(digest(token),u['id'],int(time.time())+3600))
+    return {'token':token}
+
+def bearer(authorization):
+    if not authorization or not authorization.startswith('Bearer '): raise HTTPException(401,'Войдите в аккаунт')
+    return digest(authorization[7:])
+
+@app.get('/api/me')
+def me(authorization:str|None=Header(default=None)):
+    with db() as c:
+        c.execute('SELECT u.id,u.name,u.email,u.role FROM users u JOIN sessions s ON s.user_id=u.id LEFT JOIN admin_user_state st ON st.user_id=u.id WHERE s.token_hash=%s AND s.expires>%s AND COALESCE(st.blocked,0)=0',(bearer(authorization),int(time.time()))); u=c.fetchone()
+    if not u: raise HTTPException(401,'Сессия истекла')
+    return u
+
+@app.post('/api/logout')
+def logout(authorization:str|None=Header(default=None)):
+    with db() as c: c.execute('DELETE FROM sessions WHERE token_hash=%s',(bearer(authorization),))
+    return {'ok':True}
+
+
+class PracticeRequest(BaseModel):
+    task_id: int
+    sql: str = Field(min_length=1, max_length=4000)
+    submit: bool = False
+
+@app.get('/api/practice')
+def practice_tasks(authorization: str|None=Header(default=None)):
+    u=me(authorization)
+    with db() as c:
+        c.execute('SELECT DISTINCT task_id FROM practice_attempts WHERE user_id=%s AND verdict=%s',(u['id'],'correct'))
+        solved=[r['task_id'] for r in c.fetchall()]
+    return {'tasks':[{'id':t[0],'title':t[1],'description':t[2],'topic':META[t[0]][0],'level':META[t[0]][1],'hint':META[t[0]][2]} for t in TASKS], 'solved':solved}
+
+@app.post('/api/practice/run')
+def practice_run(data:PracticeRequest, authorization: str|None=Header(default=None)):
+    u=me(authorization)
+    task=next((t for t in TASKS if t[0]==data.task_id),None)
+    if not task: raise HTTPException(404,'Задание не найдено')
+    result={'columns':[], 'rows':[], 'message':'', 'verdict':'error'}
+    try:
+        if task[0]>=19:
+            cols,rows,lab_ok=run_lab(task[0],data.sql)
+        else:
+            cols,rows=run_query(data.sql)
+        result.update(columns=cols,rows=rows,verdict='executed',message='Запрос выполнен')
+        if data.submit:
+            ok=lab_ok if task[0]>=19 else check(task,data.sql)
+            result.update(verdict='correct' if ok else 'incorrect',message='Решение верное!' if ok else 'Результат отличается от ожидаемого')
+    except (sqlite3.Error, ValueError, OverflowError) as e:
+        result['message']=str(e)
+    with db() as c:
+        c.execute('INSERT INTO practice_attempts(user_id,task_id,query_text,verdict) VALUES(%s,%s,%s,%s)',(u['id'],data.task_id,data.sql,result['verdict']))
+    return result
+
+@app.get('/api/practice/history')
+def practice_history(authorization: str|None=Header(default=None)):
+    u=me(authorization)
+    with db() as c:
+        c.execute('SELECT id, task_id, query_text, verdict, created_at FROM practice_attempts WHERE user_id=%s ORDER BY id DESC LIMIT 30',(u['id'],))
+        return c.fetchall()
+
+# A teacher must be assigned to the same non-null group as the student.
+TEACHER_SCOPE = "EXISTS (SELECT 1 FROM admin_user_state ts JOIN admin_user_state ss ON ss.group_id=ts.group_id WHERE ts.user_id=%s AND ss.user_id=u.id AND ts.blocked=0 AND ss.blocked=0)"
+
+def require_teacher(authorization):
+    u=me(authorization)
+    if u['role']!='teacher':
+        raise HTTPException(403,'Требуется роль преподавателя')
+    return u
+
+@app.get('/api/teacher/students')
+def teacher_students(authorization:str|None=Header(default=None)):
+    teacher=require_teacher(authorization)
+    with db() as c:
+        c.execute("SELECT u.id,u.name,u.email,COUNT(a.id) AS attempts,COUNT(DISTINCT CASE WHEN a.verdict='correct' THEN a.task_id END) AS solved FROM users u LEFT JOIN practice_attempts a ON a.user_id=u.id WHERE u.role='student' AND "+TEACHER_SCOPE+" GROUP BY u.id,u.name,u.email ORDER BY u.name,u.id",(teacher['id'],))
+        return c.fetchall()
+
+@app.get('/api/teacher/students/{student_id}/attempts')
+def teacher_attempts(student_id:int,authorization:str|None=Header(default=None)):
+    teacher=require_teacher(authorization)
+    with db() as c:
+        c.execute("SELECT a.id,a.task_id,a.query_text,a.verdict,a.created_at,r.score,r.feedback,rc.criteria_json FROM practice_attempts a JOIN users u ON u.id=a.user_id LEFT JOIN teacher_reviews r ON r.attempt_id=a.id LEFT JOIN review_criteria rc ON rc.attempt_id=a.id WHERE u.role='student' AND u.id=%s AND "+TEACHER_SCOPE+" ORDER BY a.id DESC LIMIT 100",(student_id,teacher['id']))
+        return c.fetchall()
+
+WEIGHTS = [10,20,40,10,10,10]
+
+class Review(BaseModel):
+    criteria:list[int]=Field(min_length=6,max_length=6)
+    feedback:str=Field(min_length=1,max_length=2000)
+
+@app.post('/api/teacher/attempts/{attempt_id}/review')
+def teacher_review(attempt_id:int,data:Review,authorization:str|None=Header(default=None)):
+    teacher=require_teacher(authorization)
+    if any(not 0 <= v <= 100 for v in data.criteria): raise HTTPException(422,"Баллы должны быть от 0 до 100")
+    score=(sum(v*w for v,w in zip(data.criteria,WEIGHTS))+50)//100
+    if not data.feedback.strip(): raise HTTPException(422,'Введите комментарий')
+    with db() as c:
+        c.execute("SELECT a.id FROM practice_attempts a JOIN users u ON u.id=a.user_id WHERE a.id=%s AND u.role='student' AND "+TEACHER_SCOPE,(attempt_id,teacher['id']))
+        if not c.fetchone(): raise HTTPException(404,'Попытка не найдена')
+        c.execute('INSERT INTO teacher_reviews(attempt_id,teacher_id,score,feedback) VALUES(%s,%s,%s,%s) ON DUPLICATE KEY UPDATE teacher_id=%s,score=%s,feedback=%s',(attempt_id,teacher['id'],score,data.feedback.strip(),teacher['id'],score,data.feedback.strip()))
+        c.execute('INSERT INTO review_criteria(attempt_id,criteria_json) VALUES(%s,%s) ON DUPLICATE KEY UPDATE criteria_json=%s',(attempt_id,json.dumps(data.criteria),json.dumps(data.criteria)))
+    return {'ok':True,'score':score}
+
+@app.get('/api/reviews')
+def own_reviews(authorization:str|None=Header(default=None)):
+    u=me(authorization)
+    with db() as c:
+        c.execute('SELECT a.id,a.task_id,a.query_text,r.score,r.feedback,r.updated_at,rc.criteria_json FROM teacher_reviews r LEFT JOIN review_criteria rc ON rc.attempt_id=r.attempt_id JOIN practice_attempts a ON a.id=r.attempt_id WHERE a.user_id=%s ORDER BY r.updated_at DESC LIMIT 100',(u['id'],))
+        return c.fetchall()
+
+
+class AdviceRequest(BaseModel):
+    task_id:int
+    sql:str=Field(min_length=1,max_length=4000)
+    external:bool=False
+
+class DraftRequest(BaseModel):
+    external:bool=False
+
+@app.get('/api/ai/status')
+def ai_status(authorization:str|None=Header(default=None)):
+    me(authorization)
+    return {'llama':llm_allowed()}
+
+def generate_advice(user,task_id,sql,external,attempt_id=None):
+    task=next((t for t in TASKS if t[0]==task_id),None)
+    if not task: raise HTTPException(404,'Задание не найдено')
+    if external and not llm_allowed(): raise HTTPException(403,'Локальная LLM отключена администратором')
+    try: result=advise(task,sql,external)
+    except ValueError as e: raise HTTPException(503,str(e))
+    with db() as c:
+        c.execute('INSERT INTO mentor_ai_log(user_id,task_id,attempt_id,result_json) VALUES(%s,%s,%s,%s)',(user['id'],task_id,attempt_id,json.dumps(result,ensure_ascii=False)))
+    return result
+
+@app.post('/api/ai/help')
+def ai_help(data:AdviceRequest,authorization:str|None=Header(default=None)):
+    return generate_advice(me(authorization),data.task_id,data.sql,data.external)
+
+@app.get('/api/ai/history')
+def ai_history(authorization:str|None=Header(default=None)):
+    u=me(authorization)
+    with db() as c:
+        c.execute('SELECT id,task_id,result_json,created_at FROM mentor_ai_log WHERE user_id=%s AND attempt_id IS NULL ORDER BY id DESC LIMIT 20',(u['id'],))
+        return c.fetchall()
+
+@app.post('/api/teacher/attempts/{attempt_id}/draft')
+def ai_draft(attempt_id:int,data:DraftRequest,authorization:str|None=Header(default=None)):
+    u=require_teacher(authorization)
+    with db() as c:
+        c.execute("SELECT a.task_id,a.query_text FROM practice_attempts a JOIN users u ON u.id=a.user_id WHERE a.id=%s AND u.role='student' AND "+TEACHER_SCOPE,(attempt_id,u['id'])); a=c.fetchone()
+    if not a: raise HTTPException(404,'Попытка не найдена')
+    return generate_advice(u,a['task_id'],a['query_text'],data.external,attempt_id)
+
+# v0.7: analytics, read-only; students only see their own data.
+@app.get('/api/analytics')
+def analytics(authorization:str|None=Header(default=None)):
+    u=me(authorization)
+    teacher=u['role']=='teacher'
+    scope="u.role='student' AND "+TEACHER_SCOPE if teacher else 'u.id=%s'
+    args=(u['id'],)
+    with db() as c:
+        c.execute(f"SELECT a.task_id,a.verdict,COUNT(*) AS n,COUNT(DISTINCT a.user_id) AS people FROM practice_attempts a JOIN users u ON u.id=a.user_id WHERE {scope} GROUP BY a.task_id,a.verdict",args)
+        attempts=c.fetchall()
+        c.execute(f"SELECT DATE(a.created_at) AS day,a.verdict,COUNT(*) AS n FROM practice_attempts a JOIN users u ON u.id=a.user_id WHERE {scope} AND a.created_at>=CURRENT_DATE - INTERVAL 29 DAY GROUP BY DATE(a.created_at),a.verdict ORDER BY day",args)
+        days=c.fetchall()
+        c.execute(f"SELECT r.score,rc.criteria_json FROM teacher_reviews r JOIN practice_attempts a ON a.id=r.attempt_id JOIN users u ON u.id=a.user_id LEFT JOIN review_criteria rc ON rc.attempt_id=a.id WHERE {scope}",args)
+        reviews=c.fetchall()
+    topics={}
+    totals={k:0 for k in ('correct','incorrect','executed','error')}
+    for t in TASKS:
+        topic=META[t[0]][0]
+        row=topics.setdefault(topic,{'topic':topic,'tasks':0,'solved':0,'correct':0,'incorrect':0,'error':0,'executed':0})
+        row['tasks']+=1
+        for a in attempts:
+            if a['task_id']!=t[0] or a['verdict'] not in totals: continue
+            k=a['verdict']; n=int(a['n']); row[k]+=n; totals[k]+=n
+            if k=='correct': row['solved']+=int(a['people'])
+    daily={}
+    for a in days:
+        row=daily.setdefault(str(a['day']),{'day':str(a['day']),'attempts':0,'correct':0})
+        row['attempts']+=int(a['n'])
+        if a['verdict']=='correct': row['correct']+=int(a['n'])
+    values=[[] for _ in WEIGHTS]
+    for r in reviews:
+        try: v=json.loads(r['criteria_json'] or 'null')
+        except (ValueError,TypeError): continue
+        if isinstance(v,list) and len(v)==6:
+            for i,x in enumerate(v):
+                if type(x) is int and 0<=x<=100: values[i].append(x)
+    return {'scope':'group' if teacher else 'personal','totals':totals,'topics':list(topics.values()),'days':list(daily.values()),'review_count':len(reviews),'mean_score':round(sum(r['score'] for r in reviews)/len(reviews),1) if reviews else None,'criteria':[round(sum(v)/len(v),1) if v else None for v in values]}
+
+
+def llm_allowed():
+    with db() as c:
+        c.execute('SELECT llm_allowed FROM platform_settings WHERE id=1')
+        row=c.fetchone()
+    return not WEB_DEMO and os.getenv('LOCAL_LLM_ENABLED')=='1' and bool(row and row['llm_allowed'])
+
+def require_admin(auth):
+    u=me(auth)
+    if u['role']!='admin': raise HTTPException(403,'Требуется роль администратора')
+    return u
+
+def audit(c,actor,action,detail):
+    c.execute('INSERT INTO admin_audit(actor_id,action,detail) VALUES(%s,%s,%s)',(actor,action,detail))
+
+@app.get('/api/admin')
+def admin_overview(authorization:str|None=Header(default=None)):
+    require_admin(authorization)
+    with db() as c:
+        c.execute('SELECT u.id,u.name,u.email,u.role,COALESCE(s.blocked,0) AS blocked,s.group_id FROM users u LEFT JOIN admin_user_state s ON s.user_id=u.id ORDER BY u.id')
+        users=c.fetchall()
+        c.execute('SELECT id,name FROM learning_groups ORDER BY name'); groups=c.fetchall()
+        c.execute('SELECT COUNT(*) AS n FROM practice_attempts'); attempts=c.fetchone()['n']
+        c.execute('SELECT COUNT(*) AS n FROM teacher_reviews'); reviews=c.fetchone()['n']
+        c.execute('SELECT llm_allowed FROM platform_settings WHERE id=1'); allowed=bool(c.fetchone()['llm_allowed'])
+        c.execute('SELECT id,actor_id,action,detail,created_at FROM admin_audit ORDER BY id DESC LIMIT 50'); logs=c.fetchall()
+    import urllib.request
+    try:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open('http://127.0.0.1:8080/health',timeout=2) as r: ready=r.status==200
+    except OSError: ready=False
+    return dict(users=users,groups=groups,attempts=attempts,reviews=reviews,logs=logs,llm_allowed=allowed,llm_configured=os.getenv('LOCAL_LLM_ENABLED')=='1',llm_ready=ready)
+
+class GroupInput(BaseModel):
+    name:str=Field(min_length=1,max_length=100)
+
+@app.post('/api/admin/groups')
+def admin_group(data:GroupInput,authorization:str|None=Header(default=None)):
+    actor=require_admin(authorization)
+    name=data.name.strip()
+    if not name: raise HTTPException(422,'Введите название группы')
+    try:
+        with db() as c:
+            c.execute('INSERT INTO learning_groups(name) VALUES(%s)',(name,))
+            audit(c,actor['id'],'group_create',name)
+    except (mysql.connector.IntegrityError, sqlite3.IntegrityError): raise HTTPException(409,'Группа уже существует')
+    return {'ok':True}
+
+class UserUpdate(BaseModel):
+    role:str
+    blocked:bool
+    group_id:int|None=None
+
+@app.post('/api/admin/users/{uid}')
+def admin_update(uid:int,data:UserUpdate,authorization:str|None=Header(default=None)):
+    actor=require_admin(authorization)
+    if data.role not in ('student','teacher','admin'): raise HTTPException(422,'Недопустимая роль')
+    if uid==actor['id']: raise HTTPException(400,'Нельзя изменять собственный аккаунт')
+    with db() as c:
+        c.execute('SELECT id,role FROM users WHERE id=%s FOR UPDATE',(uid,)); target=c.fetchone()
+        if not target: raise HTTPException(404,'Пользователь не найден')
+        if target['role']=='admin' or data.role=='admin': raise HTTPException(403,'Назначение администраторов выполняется владельцем базы данных')
+        if data.group_id is not None:
+            c.execute('SELECT id FROM learning_groups WHERE id=%s',(data.group_id,))
+            if not c.fetchone(): raise HTTPException(404,'Группа не найдена')
+        gid=data.group_id if data.role in ('student','teacher') else None
+        c.execute('UPDATE users SET role=%s WHERE id=%s',(data.role,uid))
+        c.execute('INSERT INTO admin_user_state(user_id,blocked,group_id) VALUES(%s,%s,%s) ON DUPLICATE KEY UPDATE blocked=%s,group_id=%s',(uid,data.blocked,gid,data.blocked,gid))
+        if data.blocked or target['role']!=data.role: c.execute('DELETE FROM sessions WHERE user_id=%s',(uid,))
+        audit(c,actor['id'],'user_update',f'id={uid}; role={data.role}; blocked={data.blocked}; group={gid}')
+    return {'ok':True}
+
+class AISetting(BaseModel):
+    enabled:bool
+
+@app.post('/api/admin/settings')
+def admin_settings(data:AISetting,authorization:str|None=Header(default=None)):
+    actor=require_admin(authorization)
+    with db() as c:
+        c.execute('UPDATE platform_settings SET llm_allowed=%s WHERE id=1',(data.enabled,))
+        audit(c,actor['id'],'llm_setting',str(data.enabled))
+    return {'ok':True}
+
+class PasswordChange(BaseModel):
+    current_password: str = Field(min_length=1,max_length=128)
+    new_password: str = Field(min_length=8,max_length=128)
+
+def verify_current(c, uid, password):
+    c.execute('SELECT role,salt,password_hash FROM users WHERE id=%s FOR UPDATE',(uid,))
+    row=c.fetchone()
+    if not row or not secrets.compare_digest(row['password_hash'],password_hash(password,row['salt'])):
+        raise HTTPException(403,'Неверный текущий пароль')
+    return row
+
+def replace_password(c, uid, password):
+    salt=secrets.token_hex(16)
+    c.execute('UPDATE users SET salt=%s,password_hash=%s WHERE id=%s',(salt,password_hash(password,salt),uid))
+    c.execute('DELETE FROM sessions WHERE user_id=%s',(uid,))
+
+@app.post('/api/password/change')
+def change_password(data:PasswordChange,authorization:str|None=Header(default=None)):
+    u=me(authorization)
+    with db() as c:
+        verify_current(c,u['id'],data.current_password)
+        replace_password(c,u['id'],data.new_password)
+    return {'ok':True}
+
+@app.post('/api/admin/users/{uid}/password')
+def reset_password(uid:int,data:PasswordChange,authorization:str|None=Header(default=None)):
+    actor=require_admin(authorization)
+    if uid==actor['id']: raise HTTPException(400,'Используйте смену собственного пароля')
+    with db() as c:
+        if verify_current(c,actor['id'],data.current_password)['role']!='admin':
+            raise HTTPException(403,'Требуется роль администратора')
+        c.execute('SELECT role FROM users WHERE id=%s FOR UPDATE',(uid,))
+        target=c.fetchone()
+        if not target: raise HTTPException(404,'Пользователь не найден')
+        if target['role']=='admin': raise HTTPException(403,'Сброс администратора выполняет владелец БД')
+        replace_password(c,uid,data.new_password)
+        audit(c,actor['id'],'password_reset',f'user_id={uid}')
+    return {'ok':True}
+
+
+if WEB_DEMO:
+    static = Path(__file__).resolve().parent / "static"
+    if static.is_dir():
+        app.mount("/", StaticFiles(directory=static, html=True), name="frontend")

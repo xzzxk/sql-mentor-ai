@@ -1,0 +1,20 @@
+# Local data and secrets
+.env
+.env.*
+!.env.example
+*.sqlite
+*.sqlite3
+*.db
+*.sql
+*.log
+*.pem
+*.key
+*.gguf
+*.zip
+.venv/
+venv/
+__pycache__/
+node_modules/
+dist/
+backend/static/
+llama.cpp/
