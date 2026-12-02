@@ -18,7 +18,9 @@ from practice import TASKS, META, run_query, check
 from mentor_ai import advise
 from mysql_lab import run as run_lab
 if WEB_DEMO:
-    TASKS = [t for t in TASKS if t[0] < 19]
+    from web_lab import run as run_lab, SYNTAX_ONLY
+else:
+    SYNTAX_ONLY = set()
 
 @contextmanager
 def db():
@@ -128,7 +130,7 @@ def practice_tasks(authorization: str|None=Header(default=None)):
     with db() as c:
         c.execute('SELECT DISTINCT task_id FROM practice_attempts WHERE user_id=%s AND verdict=%s',(u['id'],'correct'))
         solved=[r['task_id'] for r in c.fetchall()]
-    return {'tasks':[{'id':t[0],'title':t[1],'description':t[2],'topic':META[t[0]][0],'level':META[t[0]][1],'hint':META[t[0]][2]} for t in TASKS], 'solved':solved}
+    return {'tasks':[{'id':t[0],'title':t[1],'description':t[2],'topic':META[t[0]][0],'level':META[t[0]][1],'hint':META[t[0]][2], 'mode': ('syntax' if t[0] in SYNTAX_ONLY else 'sqlite' if WEB_DEMO or t[0]<19 else 'mysql')} for t in TASKS], 'solved':solved}
 
 @app.post('/api/practice/run')
 def practice_run(data:PracticeRequest, authorization: str|None=Header(default=None)):
@@ -141,10 +143,10 @@ def practice_run(data:PracticeRequest, authorization: str|None=Header(default=No
             cols,rows,lab_ok=run_lab(task[0],data.sql)
         else:
             cols,rows=run_query(data.sql)
-        result.update(columns=cols,rows=rows,verdict='executed',message='Запрос выполнен')
+        result.update(columns=cols,rows=rows,verdict='executed',message='Синтаксис проверен (без выполнения MySQL)' if task[0] in SYNTAX_ONLY else 'Запрос выполнен')
         if data.submit:
             ok=lab_ok if task[0]>=19 else check(task,data.sql)
-            result.update(verdict='correct' if ok else 'incorrect',message='Решение верное!' if ok else 'Результат отличается от ожидаемого')
+            result.update(verdict='correct' if ok else 'incorrect',message=('Синтаксис верный! Выполнение MySQL не проверялось.' if task[0] in SYNTAX_ONLY else 'Решение верное!') if ok else 'Результат отличается от ожидаемого')
     except (sqlite3.Error, ValueError, OverflowError) as e:
         result['message']=str(e)
     with db() as c:

@@ -5,7 +5,7 @@ from practice import TASKS, META, check
 def assess(task, sql):
     try:
         passed = check(task, sql)
-        return 100 if passed else 0, ('Проверка состояния учебной базы пройдена.' if task[0]>=19 else 'Оба набора тестов пройдены.') if passed else 'Результат отличается от ожидаемого.'
+        return 100 if passed else 0, (('Синтаксис соответствует шаблону MySQL; выполнение не проверялось.' if os.getenv('WEB_DEMO')=='1' and task[0] in (26,27,28) else 'Проверка состояния учебной базы пройдена.') if task[0]>=19 else 'Оба набора тестов пройдены.') if passed else 'Результат отличается от ожидаемого.'
     except (sqlite3.Error, ValueError, OverflowError):
         return 0, 'Запрос не прошёл проверку. Проверьте синтаксис и структуру таблиц.'
 

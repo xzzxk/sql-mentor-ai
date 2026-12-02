@@ -49,6 +49,9 @@ def check(task, sql):
     return True
 
 from mysql_lab import LAB, run as run_lab
+import os
+if os.getenv("WEB_DEMO") == "1":
+    from web_lab import run as run_lab
 TASKS.extend(t[:4] for t in LAB)
 META.update({t[0]:t[4:] for t in LAB})
 _check_select = check

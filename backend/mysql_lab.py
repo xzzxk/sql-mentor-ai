@@ -2,7 +2,6 @@
 No student SQL is executed using the application or root account.
 """
 import os, re, threading
-import mysql.connector
 
 LOCK = threading.Lock()
 # id, title, description, reference, topic, level, hint
@@ -49,6 +48,7 @@ def result(c, sql):
     c.execute(sql); return [d[0] for d in c.description], c.fetchall()
 
 def run(task_id, sql):
+    import mysql.connector
     validate(task_id,sql)
     pw=os.getenv('LAB_DB_PASSWORD')
     if not pw: raise ValueError('Учебный MySQL не настроен. Запустите setup_lab.py и перезапустите Backend.')
