@@ -4,12 +4,16 @@ from fastapi import FastAPI, HTTPException, Header
 from pydantic import BaseModel, Field
 import mysql.connector
 import sqlite3
+import psycopg
 from pathlib import Path
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 WEB_DEMO = os.getenv("WEB_DEMO") == "1"
 if WEB_DEMO:
-    from demo_db import connect as demo_connect
+    if os.getenv("DATABASE_URL"):
+        from postgres_db import connect as demo_connect
+    else:
+        from demo_db import connect as demo_connect
 from practice import TASKS, META, run_query, check
 from mentor_ai import advise
 from mysql_lab import run as run_lab
@@ -50,7 +54,7 @@ async def lifespan(app):
                 c.execute("CREATE TABLE IF NOT EXISTS platform_settings (id INT PRIMARY KEY, llm_allowed BOOLEAN NOT NULL DEFAULT TRUE)")
                 c.execute("INSERT IGNORE INTO platform_settings(id,llm_allowed) VALUES(1,TRUE)")
             break
-        except (mysql.connector.Error, sqlite3.Error):
+        except (mysql.connector.Error, sqlite3.Error, psycopg.Error):
             if attempt == 29: raise
             time.sleep(2)
     yield
@@ -79,7 +83,7 @@ def register(data:Register):
     try:
         with db() as c:
             c.execute('INSERT INTO users(name,email,salt,password_hash,role) VALUES(%s,%s,%s,%s,%s)',(data.name.strip(),data.email.lower().strip(),salt,password_hash(data.password,salt),'student'))
-    except (mysql.connector.IntegrityError, sqlite3.IntegrityError):
+    except (mysql.connector.IntegrityError, sqlite3.IntegrityError, psycopg.errors.UniqueViolation):
         raise HTTPException(409,'Email уже зарегистрирован')
     return {'message':'Аккаунт создан'}
 
@@ -92,6 +96,7 @@ def login(data:Login):
         state=c.fetchone()
         if state and state['blocked']: raise HTTPException(403,'Аккаунт заблокирован')
         token=secrets.token_urlsafe(32)
+        c.execute('DELETE FROM sessions WHERE expires<=%s',(int(time.time()),))
         c.execute('INSERT INTO sessions VALUES(%s,%s,%s)',(digest(token),u['id'],int(time.time())+3600))
     return {'token':token}
 
@@ -327,7 +332,7 @@ def admin_group(data:GroupInput,authorization:str|None=Header(default=None)):
         with db() as c:
             c.execute('INSERT INTO learning_groups(name) VALUES(%s)',(name,))
             audit(c,actor['id'],'group_create',name)
-    except (mysql.connector.IntegrityError, sqlite3.IntegrityError): raise HTTPException(409,'Группа уже существует')
+    except (mysql.connector.IntegrityError, sqlite3.IntegrityError, psycopg.errors.UniqueViolation): raise HTTPException(409,'Группа уже существует')
     return {'ok':True}
 
 class UserUpdate(BaseModel):
