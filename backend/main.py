@@ -17,6 +17,8 @@ if WEB_DEMO:
 from practice import TASKS, META, run_query, check
 from mentor_ai import advise
 import cloud_ai
+import auth_security
+from fastapi import Request
 from mysql_lab import run as run_lab
 if WEB_DEMO:
     from web_lab import run as run_lab, SYNTAX_ONLY
@@ -57,6 +59,7 @@ async def lifespan(app):
                 c.execute("CREATE TABLE IF NOT EXISTS platform_settings (id INT PRIMARY KEY, llm_allowed BOOLEAN NOT NULL DEFAULT TRUE)")
                 c.execute("CREATE TABLE IF NOT EXISTS practice_events (id BIGINT AUTO_INCREMENT PRIMARY KEY, user_id INT NOT NULL, task_id INT NOT NULL, event_type VARCHAR(20) NOT NULL, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY(user_id) REFERENCES users(id))")
                 c.execute("CREATE TABLE IF NOT EXISTS cloud_ai_usage (id BIGINT AUTO_INCREMENT PRIMARY KEY, user_id INT NOT NULL, usage_day VARCHAR(10) NOT NULL, FOREIGN KEY(user_id) REFERENCES users(id))")
+                c.execute("CREATE TABLE IF NOT EXISTS auth_rate_limits (scope VARCHAR(100) NOT NULL, bucket BIGINT NOT NULL, hits INT NOT NULL, expires BIGINT NOT NULL, PRIMARY KEY(scope,bucket))")
                 c.execute("INSERT IGNORE INTO platform_settings(id,llm_allowed) VALUES(1,TRUE)")
             break
         except (mysql.connector.Error, sqlite3.Error, psycopg.Error):
@@ -65,6 +68,27 @@ async def lifespan(app):
     yield
 
 app = FastAPI(title='SQL Mentor AI', lifespan=lifespan)
+
+@app.middleware('http')
+async def security_headers(request:Request, call_next):
+    response = await call_next(request)
+    response.headers['X-Content-Type-Options'] = 'nosniff'
+    response.headers['X-Frame-Options'] = 'DENY'
+    response.headers['Referrer-Policy'] = 'no-referrer'
+    response.headers['Permissions-Policy'] = 'camera=(), microphone=(), geolocation=()'
+    if request.url.path.startswith('/api/'):
+        response.headers['Cache-Control'] = 'no-store'
+    if WEB_DEMO:
+        response.headers['Strict-Transport-Security'] = 'max-age=31536000'
+    return response
+
+
+def limit_auth(action, identity, per_limit, global_limit, seconds):
+    with db() as c:
+        allowed = auth_security.reserve(c,action,identity,per_limit,global_limit,seconds)
+    if not allowed:
+        raise HTTPException(429,'Слишком много попыток. Повторите позже.',headers={'Retry-After':str(seconds)})
+
 class Register(BaseModel):
     name: str = Field(min_length=1,max_length=100)
     email: str = Field(min_length=3,max_length=254,pattern=r'^[^\s@]+@[^\s@]+\.[^\s@]+$')
@@ -84,6 +108,8 @@ def health():
 def register(data:Register):
     if WEB_DEMO and not data.email.lower().endswith('@example.invalid'):
         raise HTTPException(422,'Для демо используйте вымышленный адрес вида student@example.invalid')
+    if not data.name.strip(): raise HTTPException(422,'Введите имя')
+    limit_auth('register',data.email.lower().strip(),3,30,3600)
     salt=secrets.token_hex(16)
     try:
         with db() as c:
@@ -94,9 +120,11 @@ def register(data:Register):
 
 @app.post('/api/login')
 def login(data:Login):
+    limit_auth('login',data.email.lower().strip(),8,120,300)
     with db() as c:
         c.execute('SELECT * FROM users WHERE email=%s FOR UPDATE',(data.email.lower().strip(),)); u=c.fetchone()
-        if not u or not secrets.compare_digest(u['password_hash'],password_hash(data.password,u['salt'])): raise HTTPException(401,'Неверный email или пароль')
+        calculated=password_hash(data.password,u['salt'] if u else '00'*16)
+        if not u or not secrets.compare_digest(u['password_hash'],calculated): raise HTTPException(401,'Неверный email или пароль')
         c.execute('SELECT blocked FROM admin_user_state WHERE user_id=%s',(u['id'],))
         state=c.fetchone()
         if state and state['blocked']: raise HTTPException(403,'Аккаунт заблокирован')
@@ -107,7 +135,9 @@ def login(data:Login):
 
 def bearer(authorization):
     if not authorization or not authorization.startswith('Bearer '): raise HTTPException(401,'Войдите в аккаунт')
-    return digest(authorization[7:])
+    token=authorization[7:]
+    if len(token)!=43 or not all(ch.isascii() and (ch.isalnum() or ch in '-_') for ch in token): raise HTTPException(401,'Войдите в аккаунт')
+    return digest(token)
 
 @app.get('/api/me')
 def me(authorization:str|None=Header(default=None)):
@@ -440,6 +470,7 @@ def replace_password(c, uid, password):
 @app.post('/api/password/change')
 def change_password(data:PasswordChange,authorization:str|None=Header(default=None)):
     u=me(authorization)
+    limit_auth('password',str(u['id']),5,60,300)
     with db() as c:
         verify_current(c,u['id'],data.current_password)
         replace_password(c,u['id'],data.new_password)
@@ -449,6 +480,7 @@ def change_password(data:PasswordChange,authorization:str|None=Header(default=No
 def reset_password(uid:int,data:PasswordChange,authorization:str|None=Header(default=None)):
     actor=require_admin(authorization)
     if uid==actor['id']: raise HTTPException(400,'Используйте смену собственного пароля')
+    limit_auth('password',str(actor['id']),5,60,300)
     with db() as c:
         if verify_current(c,actor['id'],data.current_password)['role']!='admin':
             raise HTTPException(403,'Требуется роль администратора')
