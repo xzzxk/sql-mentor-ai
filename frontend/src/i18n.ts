@@ -1,5 +1,13 @@
 export type Lang = "ru" | "kk" | "en";
 const dictionary: Record<string,[string,string]> = {
+"Облачный анализ Qwen": ["Cloud Qwen analysis", "Qwen бұлттық талдауы"],
+"Дневной лимит исчерпан.": ["Daily limit reached.", "Күндік лимит аяқталды."],
+"Облачный ИИ недоступен. Используется диагностика.": ["Cloud AI unavailable. Using diagnostics.", "Бұлттық ЖИ қолжетімсіз. Диагностика қолданылуда."],
+"Осталось облачных запросов сегодня:": ["Cloud requests remaining today:", "Бүгін қалған бұлттық сұраныстар:"],
+"Использовать облачную Qwen": ["Use cloud Qwen", "Бұлттық Qwen қолдану"],
+"Облачный ИИ настроен.": ["Cloud AI configured.", "Бұлттық ЖИ бапталған."],
+"Использовать нейросеть Qwen": ["Use Qwen model", "Qwen моделін қолдану"],
+
   "Изменения сохранены": [
     "Changes saved",
     "Өзгерістер сақталды"
@@ -777,8 +785,8 @@ const dictionary: Record<string,[string,string]> = {
     "Сервердегі сеансты аяқтау мүмкін болмады."
   ],
   "Учебная платформа · v2.0": [
-    "Learning platform · v2.2",
-    "Оқу платформасы · v2.2"
+    "Learning platform · v2.3",
+    "Оқу платформасы · v2.3"
   ],
   "Выйти": [
     "Sign out",
@@ -1665,5 +1673,5 @@ let lang: Lang = 'ru';
 try { const stored=localStorage.getItem('sql-mentor-language'); if(stored==='kk'||stored==='en')lang=stored; } catch {}
 export function getLanguage(){return lang;}
 export function setLanguage(next:Lang){lang=next;document.documentElement.lang=next;try{localStorage.setItem('sql-mentor-language',next)}catch{}}
-export function t(value:any):any {if(typeof value!=='string')return value; if(value.trim()==='Учебная платформа · v2.0'&&lang==='ru')return 'Учебная платформа · v2.2';if(lang==='ru')return value;const key=value.trim(), row=Object.prototype.hasOwnProperty.call(dictionary,key)?dictionary[key]:undefined;if(!row)return value;return value.replace(key,row[lang==='en'?0:1]);}
+export function t(value:any):any {if(typeof value!=='string')return value; if(value.trim()==='Учебная платформа · v2.0'&&lang==='ru')return 'Учебная платформа · v2.3';if(lang==='ru')return value;const key=value.trim(), row=Object.prototype.hasOwnProperty.call(dictionary,key)?dictionary[key]:undefined;if(!row)return value;return value.replace(key,row[lang==='en'?0:1]);}
 export function diagnostic(value:any){if(typeof value!=='string'||lang==='ru')return value;let rest=value, parts:string[]=[];const keys=Object.keys(dictionary).filter(k=>k.length>2).sort((a,b)=>b.length-a.length);while(rest.trim()){rest=rest.trimStart();const key=keys.find(k=>rest.startsWith(k));if(!key){parts.push(rest);break;}parts.push(t(key));rest=rest.slice(key.length);}return parts.join(' ');}
