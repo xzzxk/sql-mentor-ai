@@ -19,6 +19,7 @@ from mentor_ai import advise
 import cloud_ai
 import auth_security
 import firebase_auth
+import nickname
 from fastapi import Request
 from mysql_lab import run as run_lab
 if WEB_DEMO:
@@ -62,6 +63,7 @@ async def lifespan(app):
                 c.execute("CREATE TABLE IF NOT EXISTS cloud_ai_usage (id BIGINT AUTO_INCREMENT PRIMARY KEY, user_id INT NOT NULL, usage_day VARCHAR(10) NOT NULL, FOREIGN KEY(user_id) REFERENCES users(id))")
                 c.execute("CREATE TABLE IF NOT EXISTS auth_rate_limits (scope VARCHAR(100) NOT NULL, bucket BIGINT NOT NULL, hits INT NOT NULL, expires BIGINT NOT NULL, PRIMARY KEY(scope,bucket))")
                 c.execute("CREATE TABLE IF NOT EXISTS firebase_identities (identity_hash CHAR(64) PRIMARY KEY, user_id INT UNIQUE NOT NULL, FOREIGN KEY(user_id) REFERENCES users(id))")
+                c.execute(nickname.SCHEMA)
                 c.execute("INSERT IGNORE INTO platform_settings(id,llm_allowed) VALUES(1,TRUE)")
             break
         except (mysql.connector.Error, sqlite3.Error, psycopg.Error):
@@ -194,8 +196,22 @@ def me(authorization:str|None=Header(default=None)):
     if not u: raise HTTPException(401,'Сессия истекла')
     with db() as c:
         c.execute('SELECT user_id FROM firebase_identities WHERE user_id=%s',(u['id'],)); u['firebase']=bool(c.fetchone())
+        u['nickname_next_change']=nickname.next_change(c,u['id'])
     if u['firebase'] and not firebase_auth.config(): raise HTTPException(401,'Сессия истекла')
     return u
+
+class NicknameChange(BaseModel):
+    name: str = Field(min_length=1,max_length=100)
+
+@app.post('/api/profile/nickname')
+def change_nickname(data:NicknameChange,authorization:str|None=Header(default=None)):
+    u=me(authorization)
+    with db() as c:
+        status, next_at=nickname.change(c,u['id'],data.name,int(time.time()))
+        if status=='invalid': raise HTTPException(422,'Никнейм: 3–30 символов, буквы, цифры, пробел, точка, дефис или подчёркивание')
+        if status=='missing': raise HTTPException(401,'Сессия истекла')
+        if status=='limited': raise HTTPException(429,'Никнейм можно менять один раз в 30 дней')
+    return me(authorization)
 
 @app.post('/api/logout')
 def logout(authorization:str|None=Header(default=None)):

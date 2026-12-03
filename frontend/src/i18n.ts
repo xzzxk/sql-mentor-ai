@@ -1,9 +1,17 @@
 export type Lang = "ru" | "kk" | "en";
 const dictionary: Record<string,[string,string]> = {
+"Настройки профиля": ["Profile settings", "Профиль баптаулары"],
+"Никнейм": ["Nickname", "Лақап ат"],
+"Никнейм можно менять один раз в 30 дней": ["You can change your nickname once every 30 days", "Лақап атты 30 күнде бір рет өзгертуге болады"],
+"Следующая смена:": ["Next change:", "Келесі өзгерту:"],
+"Сохранить никнейм": ["Save nickname", "Лақап атты сақтау"],
+"Никнейм сохранён": ["Nickname saved", "Лақап ат сақталды"],
+"Никнейм: 3–30 символов, буквы, цифры, пробел, точка, дефис или подчёркивание": ["Nickname: 3–30 characters; letters, numbers, spaces, periods, hyphens or underscores", "Лақап ат: 3–30 таңба; әріптер, цифрлар, бос орын, нүкте, дефис немесе астыңғы сызық"],
+
 "Для демонстрационного входа используйте вымышленные данные и отдельный пароль.": ["Use fictional data and a separate password for demo sign-in.", "Демонстрациялық кіру үшін ойдан шығарылған деректер мен бөлек құпиясөзді пайдаланыңыз."],
 "Демонстрационный вход": ["Demo sign-in", "Демонстрациялық кіру"],
-"SQL MENTOR AI / 2.5": ["SQL MENTOR AI / 2.5", "SQL MENTOR AI / 2.5"],
-"Учебная платформа · v2.5": ["Learning platform · v2.5", "Оқу платформасы · v2.5"],
+"SQL MENTOR AI / 2.5.1": ["SQL MENTOR AI / 2.5.1", "SQL MENTOR AI / 2.5.1"],
+"Учебная платформа · v2.5.1": ["Learning platform · v2.5.1", "Оқу платформасы · v2.5.1"],
 "Вход с настоящей почтой": ["Sign in with a real email", "Нақты электрондық пошта арқылы кіру"],
 "Почта обрабатывается Firebase. В Neon сохраняются учебный псевдоним, роль и результаты. Преподаватель видит учебную активность своей группы.": ["Firebase processes your email. Neon stores your learning alias, role and results. Teachers can see activity in their own groups.", "Электрондық поштаны Firebase өңдейді. Neon оқу бүркеншік атын, рөлді және нәтижелерді сақтайды. Оқытушы өз тобының оқу белсенділігін көреді."],
 "Я ознакомился с правилами обработки данных": ["I have read the data handling information", "Деректерді өңдеу туралы ақпаратпен таныстым"],
