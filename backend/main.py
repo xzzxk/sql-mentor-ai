@@ -18,6 +18,7 @@ from practice import TASKS, META, run_query, check
 from mentor_ai import advise
 import cloud_ai
 import auth_security
+import firebase_auth
 from fastapi import Request
 from mysql_lab import run as run_lab
 if WEB_DEMO:
@@ -60,6 +61,7 @@ async def lifespan(app):
                 c.execute("CREATE TABLE IF NOT EXISTS practice_events (id BIGINT AUTO_INCREMENT PRIMARY KEY, user_id INT NOT NULL, task_id INT NOT NULL, event_type VARCHAR(20) NOT NULL, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY(user_id) REFERENCES users(id))")
                 c.execute("CREATE TABLE IF NOT EXISTS cloud_ai_usage (id BIGINT AUTO_INCREMENT PRIMARY KEY, user_id INT NOT NULL, usage_day VARCHAR(10) NOT NULL, FOREIGN KEY(user_id) REFERENCES users(id))")
                 c.execute("CREATE TABLE IF NOT EXISTS auth_rate_limits (scope VARCHAR(100) NOT NULL, bucket BIGINT NOT NULL, hits INT NOT NULL, expires BIGINT NOT NULL, PRIMARY KEY(scope,bucket))")
+                c.execute("CREATE TABLE IF NOT EXISTS firebase_identities (identity_hash CHAR(64) PRIMARY KEY, user_id INT UNIQUE NOT NULL, FOREIGN KEY(user_id) REFERENCES users(id))")
                 c.execute("INSERT IGNORE INTO platform_settings(id,llm_allowed) VALUES(1,TRUE)")
             break
         except (mysql.connector.Error, sqlite3.Error, psycopg.Error):
@@ -104,6 +106,49 @@ def health():
     with db() as c: c.execute('SELECT 1'); c.fetchone()
     return {'status':'ok'}
 
+@app.get('/api/firebase/config')
+def firebase_config():
+    return {'config':firebase_auth.config()}
+
+class FirebaseLogin(BaseModel):
+    id_token: str = Field(min_length=10,max_length=8192)
+    consent: bool = False
+
+@app.post('/api/firebase/login')
+def firebase_login(data:FirebaseLogin):
+    config=firebase_auth.config()
+    if not config: raise HTTPException(503,'Вход через Firebase отключён')
+    if not data.consent: raise HTTPException(422,'Подтвердите ознакомление с правилами данных')
+    limit_auth('firebase', 'exchange', 120, 120, 300)
+    try:
+        claims=firebase_auth.verify(data.id_token,config['projectId'])
+    except Exception:
+        raise HTTPException(401,'Не удалось подтвердить вход Firebase')
+    identity=digest(config['projectId']+':'+claims['sub'])
+    # Never link existing accounts by email; do not copy real email into Neon.
+    alias='firebase-'+identity[:48]+'@accounts.invalid'
+    try:
+        with db() as c:
+            # Serialize creation of linked users, including concurrent first logins.
+            c.execute('SELECT id FROM platform_settings WHERE id=1 FOR UPDATE'); c.fetchone()
+            c.execute('SELECT user_id FROM firebase_identities WHERE identity_hash=%s',(identity,)); link=c.fetchone()
+            if link: uid=link['user_id']
+            else:
+                salt=secrets.token_hex(16)
+                name='Student '+identity[:8]
+                c.execute('INSERT INTO users(name,email,salt,password_hash,role) VALUES(%s,%s,%s,%s,%s)',(name,alias,salt,password_hash(secrets.token_urlsafe(48),salt),'student'))
+                c.execute('SELECT id FROM users WHERE email=%s',(alias,)); uid=c.fetchone()['id']
+                c.execute('INSERT INTO firebase_identities(identity_hash,user_id) VALUES(%s,%s)',(identity,uid))
+            c.execute('SELECT blocked FROM admin_user_state WHERE user_id=%s',(uid,)); state=c.fetchone()
+            if state and state['blocked']: raise HTTPException(403,'Аккаунт заблокирован')
+            token=secrets.token_urlsafe(32)
+            expires=min(int(time.time())+900,int(claims['exp']))
+            c.execute('DELETE FROM sessions WHERE expires<=%s',(int(time.time()),))
+            c.execute('INSERT INTO sessions VALUES(%s,%s,%s)',(digest(token),uid,expires))
+    except psycopg.Error:
+        raise HTTPException(503,'Не удалось завершить вход')
+    return {'token':token}
+
 @app.post('/api/register',status_code=201)
 def register(data:Register):
     if WEB_DEMO and not data.email.lower().endswith('@example.invalid'):
@@ -124,6 +169,9 @@ def login(data:Login):
     with db() as c:
         c.execute('SELECT * FROM users WHERE email=%s FOR UPDATE',(data.email.lower().strip(),)); u=c.fetchone()
         calculated=password_hash(data.password,u['salt'] if u else '00'*16)
+        if u:
+            c.execute('SELECT user_id FROM firebase_identities WHERE user_id=%s',(u['id'],))
+            if c.fetchone(): raise HTTPException(401,'Неверный email или пароль')
         if not u or not secrets.compare_digest(u['password_hash'],calculated): raise HTTPException(401,'Неверный email или пароль')
         c.execute('SELECT blocked FROM admin_user_state WHERE user_id=%s',(u['id'],))
         state=c.fetchone()
@@ -144,6 +192,9 @@ def me(authorization:str|None=Header(default=None)):
     with db() as c:
         c.execute('SELECT u.id,u.name,u.email,u.role FROM users u JOIN sessions s ON s.user_id=u.id LEFT JOIN admin_user_state st ON st.user_id=u.id WHERE s.token_hash=%s AND s.expires>%s AND COALESCE(st.blocked,0)=0',(bearer(authorization),int(time.time()))); u=c.fetchone()
     if not u: raise HTTPException(401,'Сессия истекла')
+    with db() as c:
+        c.execute('SELECT user_id FROM firebase_identities WHERE user_id=%s',(u['id'],)); u['firebase']=bool(c.fetchone())
+    if u['firebase'] and not firebase_auth.config(): raise HTTPException(401,'Сессия истекла')
     return u
 
 @app.post('/api/logout')
@@ -463,6 +514,8 @@ def verify_current(c, uid, password):
     return row
 
 def replace_password(c, uid, password):
+    c.execute('SELECT user_id FROM firebase_identities WHERE user_id=%s',(uid,))
+    if c.fetchone(): raise HTTPException(403,'Для этого аккаунта используйте восстановление через Firebase')
     salt=secrets.token_hex(16)
     c.execute('UPDATE users SET salt=%s,password_hash=%s WHERE id=%s',(salt,password_hash(password,salt),uid))
     c.execute('DELETE FROM sessions WHERE user_id=%s',(uid,))
