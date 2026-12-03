@@ -16,6 +16,7 @@ if WEB_DEMO:
         from demo_db import connect as demo_connect
 from practice import TASKS, META, run_query, check
 from mentor_ai import advise
+import cloud_ai
 from mysql_lab import run as run_lab
 if WEB_DEMO:
     from web_lab import run as run_lab, SYNTAX_ONLY
@@ -55,6 +56,7 @@ async def lifespan(app):
                 c.execute("CREATE TABLE IF NOT EXISTS admin_audit (id BIGINT AUTO_INCREMENT PRIMARY KEY, actor_id INT NOT NULL, action VARCHAR(40) NOT NULL, detail VARCHAR(500) NOT NULL, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)")
                 c.execute("CREATE TABLE IF NOT EXISTS platform_settings (id INT PRIMARY KEY, llm_allowed BOOLEAN NOT NULL DEFAULT TRUE)")
                 c.execute("CREATE TABLE IF NOT EXISTS practice_events (id BIGINT AUTO_INCREMENT PRIMARY KEY, user_id INT NOT NULL, task_id INT NOT NULL, event_type VARCHAR(20) NOT NULL, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY(user_id) REFERENCES users(id))")
+                c.execute("CREATE TABLE IF NOT EXISTS cloud_ai_usage (id BIGINT AUTO_INCREMENT PRIMARY KEY, user_id INT NOT NULL, usage_day VARCHAR(10) NOT NULL, FOREIGN KEY(user_id) REFERENCES users(id))")
                 c.execute("INSERT IGNORE INTO platform_settings(id,llm_allowed) VALUES(1,TRUE)")
             break
         except (mysql.connector.Error, sqlite3.Error, psycopg.Error):
@@ -243,28 +245,46 @@ class AdviceRequest(BaseModel):
     task_id:int
     sql:str=Field(min_length=1,max_length=4000)
     external:bool=False
+    language:str=Field(default="ru",pattern="^(ru|kk|en)$")
 
 class DraftRequest(BaseModel):
     external:bool=False
+    language:str=Field(default="ru",pattern="^(ru|kk|en)$")
 
 @app.get('/api/ai/status')
 def ai_status(authorization:str|None=Header(default=None)):
-    me(authorization)
-    return {'llama':llm_allowed()}
+    u=me(authorization)
+    with db() as c: left=cloud_ai.remaining(c,u['id'])
+    return {'llama':llm_allowed(), 'cloud':WEB_DEMO and cloud_ai.configured() and llm_allowed(), 'remaining':left}
 
-def generate_advice(user,task_id,sql,external,attempt_id=None):
+def generate_advice(user,task_id,sql,external,attempt_id=None,language="ru"):
     task=next((t for t in TASKS if t[0]==task_id),None)
     if not task: raise HTTPException(404,'Задание не найдено')
-    if external and not llm_allowed(): raise HTTPException(403,'Локальная LLM отключена администратором')
-    try: result=advise(task,sql,external)
-    except ValueError as e: raise HTTPException(503,str(e))
+    if WEB_DEMO:
+        result=advise(task,sql,False)
+        if external:
+            result['cloud_status']='unavailable'
+            if cloud_ai.configured() and llm_allowed():
+                try:
+                    cloud_ai.sanitized_sql(sql)
+                    with db() as c: reserved=cloud_ai.reserve(c,user['id'])
+                    if reserved:
+                        result['feedback']=cloud_ai.analyze(task,sql,result['criteria'][2],language)
+                        result.update(source='cloud',cloud_status='ok')
+                    else: result['cloud_status']='limit'
+                except (OSError,ValueError,TypeError,KeyError,AttributeError): pass
+        with db() as c: result['remaining']=cloud_ai.remaining(c,user['id'])
+    else:
+        if external and not llm_allowed(): raise HTTPException(403,'Локальная LLM отключена администратором')
+        try: result=advise(task,sql,external)
+        except ValueError as e: raise HTTPException(503,str(e))
     with db() as c:
         c.execute('INSERT INTO mentor_ai_log(user_id,task_id,attempt_id,result_json) VALUES(%s,%s,%s,%s)',(user['id'],task_id,attempt_id,json.dumps(result,ensure_ascii=False)))
     return result
 
 @app.post('/api/ai/help')
 def ai_help(data:AdviceRequest,authorization:str|None=Header(default=None)):
-    return generate_advice(me(authorization),data.task_id,data.sql,data.external)
+    return generate_advice(me(authorization),data.task_id,data.sql,data.external,language=data.language)
 
 @app.get('/api/ai/history')
 def ai_history(authorization:str|None=Header(default=None)):
@@ -279,7 +299,7 @@ def ai_draft(attempt_id:int,data:DraftRequest,authorization:str|None=Header(defa
     with db() as c:
         c.execute("SELECT a.task_id,a.query_text FROM practice_attempts a JOIN users u ON u.id=a.user_id WHERE a.id=%s AND u.role='student' AND "+TEACHER_SCOPE,(attempt_id,u['id'])); a=c.fetchone()
     if not a: raise HTTPException(404,'Попытка не найдена')
-    return generate_advice(u,a['task_id'],a['query_text'],data.external,attempt_id)
+    return generate_advice(u,a['task_id'],a['query_text'],data.external,attempt_id,language=data.language)
 
 # v0.7: analytics, read-only; students only see their own data.
 @app.get('/api/analytics')
@@ -324,7 +344,7 @@ def llm_allowed():
     with db() as c:
         c.execute('SELECT llm_allowed FROM platform_settings WHERE id=1')
         row=c.fetchone()
-    return not WEB_DEMO and os.getenv('LOCAL_LLM_ENABLED')=='1' and bool(row and row['llm_allowed'])
+    return bool(row and row['llm_allowed']) and (cloud_ai.configured() if WEB_DEMO else os.getenv('LOCAL_LLM_ENABLED')=='1')
 
 def require_admin(auth):
     u=me(auth)
@@ -349,7 +369,7 @@ def admin_overview(authorization:str|None=Header(default=None)):
     try:
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open('http://127.0.0.1:8080/health',timeout=2) as r: ready=r.status==200
     except OSError: ready=False
-    return dict(users=users,groups=groups,attempts=attempts,reviews=reviews,logs=logs,llm_allowed=allowed,llm_configured=os.getenv('LOCAL_LLM_ENABLED')=='1',llm_ready=ready)
+    return dict(users=users,groups=groups,attempts=attempts,reviews=reviews,logs=logs,llm_allowed=allowed,llm_configured=cloud_ai.configured() if WEB_DEMO else os.getenv('LOCAL_LLM_ENABLED')=='1',llm_ready=ready if not WEB_DEMO else False,cloud_configured=WEB_DEMO and cloud_ai.configured())
 
 class GroupInput(BaseModel):
     name:str=Field(min_length=1,max_length=100)
