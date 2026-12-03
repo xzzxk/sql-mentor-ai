@@ -54,6 +54,7 @@ async def lifespan(app):
                 c.execute("CREATE TABLE IF NOT EXISTS admin_user_state (user_id INT PRIMARY KEY, blocked BOOLEAN NOT NULL DEFAULT FALSE, group_id INT NULL, FOREIGN KEY(user_id) REFERENCES users(id), FOREIGN KEY(group_id) REFERENCES learning_groups(id))")
                 c.execute("CREATE TABLE IF NOT EXISTS admin_audit (id BIGINT AUTO_INCREMENT PRIMARY KEY, actor_id INT NOT NULL, action VARCHAR(40) NOT NULL, detail VARCHAR(500) NOT NULL, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)")
                 c.execute("CREATE TABLE IF NOT EXISTS platform_settings (id INT PRIMARY KEY, llm_allowed BOOLEAN NOT NULL DEFAULT TRUE)")
+                c.execute("CREATE TABLE IF NOT EXISTS practice_events (id BIGINT AUTO_INCREMENT PRIMARY KEY, user_id INT NOT NULL, task_id INT NOT NULL, event_type VARCHAR(20) NOT NULL, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY(user_id) REFERENCES users(id))")
                 c.execute("INSERT IGNORE INTO platform_settings(id,llm_allowed) VALUES(1,TRUE)")
             break
         except (mysql.connector.Error, sqlite3.Error, psycopg.Error):
@@ -153,6 +154,22 @@ def practice_run(data:PracticeRequest, authorization: str|None=Header(default=No
         c.execute('INSERT INTO practice_attempts(user_id,task_id,query_text,verdict) VALUES(%s,%s,%s,%s)',(u['id'],data.task_id,data.sql,result['verdict']))
     return result
 
+class PracticeEvent(BaseModel):
+    task_id: int
+    event_type: str = Field(pattern=r'^paste$')
+
+@app.post('/api/practice/event')
+def practice_event(data:PracticeEvent, authorization:str|None=Header(default=None)):
+    u=me(authorization)
+    if u['role']!='student': raise HTTPException(403,'Требуется роль студента')
+    if not any(t[0]==data.task_id for t in TASKS): raise HTTPException(404,'Задание не найдено')
+    with db() as c:
+        c.execute('SELECT id FROM users WHERE id=%s FOR UPDATE',(u['id'],)); c.fetchone()
+        c.execute('SELECT COUNT(*) AS n FROM practice_events WHERE user_id=%s AND created_at >= %s',(u['id'],time.strftime('%Y-%m-%d %H:%M:%S',time.gmtime(time.time()-60))))
+        if c.fetchone()['n']>=30: raise HTTPException(429,'Слишком много событий')
+        c.execute('INSERT INTO practice_events(user_id,task_id,event_type) VALUES(%s,%s,%s)',(u['id'],data.task_id,data.event_type))
+    return {'ok':True}
+
 @app.get('/api/practice/history')
 def practice_history(authorization: str|None=Header(default=None)):
     u=me(authorization)
@@ -182,6 +199,18 @@ def teacher_attempts(student_id:int,authorization:str|None=Header(default=None))
     with db() as c:
         c.execute("SELECT a.id,a.task_id,a.query_text,a.verdict,a.created_at,r.score,r.feedback,rc.criteria_json FROM practice_attempts a JOIN users u ON u.id=a.user_id LEFT JOIN teacher_reviews r ON r.attempt_id=a.id LEFT JOIN review_criteria rc ON rc.attempt_id=a.id WHERE u.role='student' AND u.id=%s AND "+TEACHER_SCOPE+" ORDER BY a.id DESC LIMIT 100",(student_id,teacher['id']))
         return c.fetchall()
+
+@app.get('/api/teacher/students/{student_id}/activity')
+def teacher_activity(student_id:int,authorization:str|None=Header(default=None)):
+    teacher=require_teacher(authorization)
+    with db() as c:
+        c.execute("SELECT u.id FROM users u WHERE u.role='student' AND u.id=%s AND "+TEACHER_SCOPE,(student_id,teacher['id']))
+        if not c.fetchone(): raise HTTPException(404,'Студент не найден')
+        c.execute("SELECT task_id,event_type,created_at FROM practice_events WHERE user_id=%s ORDER BY id DESC LIMIT 100",(student_id,))
+        rows=c.fetchall()
+        c.execute("SELECT task_id,created_at FROM mentor_ai_log WHERE user_id=%s AND attempt_id IS NULL ORDER BY id DESC LIMIT 100",(student_id,))
+        for r in c.fetchall(): rows.append({**r,'event_type':'helper'})
+    return sorted(rows,key=lambda r:str(r['created_at']),reverse=True)[:100]
 
 WEIGHTS = [10,20,40,10,10,10]
 
