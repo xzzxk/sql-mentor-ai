@@ -8,15 +8,15 @@
     "build": "vite build"
   },
   "dependencies": {
+    "@monaco-editor/react": "4.7.0",
+    "monaco-editor": "0.52.2",
     "react": "18.3.1",
     "react-dom": "18.3.1",
-    "vite": "6.3.5",
-    "typescript": "5.8.3",
-    "monaco-editor": "0.52.2",
-    "@monaco-editor/react": "4.7.0"
+    "typescript": "5.8.3"
   },
   "devDependencies": {
     "@types/react": "18.3.20",
-    "@types/react-dom": "18.3.6"
+    "@types/react-dom": "18.3.6",
+    "vite": "^6.4.6"
   }
 }
