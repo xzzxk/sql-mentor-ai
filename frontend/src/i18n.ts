@@ -1,5 +1,6 @@
 export type Lang = "ru" | "kk" | "en";
 const dictionary: Record<string,[string,string]> = {
+"Слишком много попыток. Повторите позже.": ["Too many attempts. Try again later.", "Әрекет саны тым көп. Кейінірек қайталаңыз."],
 "Облачный анализ Qwen": ["Cloud Qwen analysis", "Qwen бұлттық талдауы"],
 "Дневной лимит исчерпан.": ["Daily limit reached.", "Күндік лимит аяқталды."],
 "Облачный ИИ недоступен. Используется диагностика.": ["Cloud AI unavailable. Using diagnostics.", "Бұлттық ЖИ қолжетімсіз. Диагностика қолданылуда."],
