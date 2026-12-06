@@ -20,6 +20,7 @@ import cloud_ai
 import auth_security
 import firebase_auth
 import nickname
+import teacher_ai
 from fastapi import Request
 from mysql_lab import run as run_lab
 if WEB_DEMO:
@@ -352,12 +353,12 @@ class DraftRequest(BaseModel):
 def ai_status(authorization:str|None=Header(default=None)):
     u=me(authorization)
     with db() as c: left=cloud_ai.remaining(c,u['id'])
-    return {'llama':llm_allowed(), 'cloud':WEB_DEMO and cloud_ai.configured() and llm_allowed(), 'remaining':left}
+    return {'llama':llm_allowed(), 'teacher_local':teacher_ai.local_configured() and llm_allowed(), 'cloud':WEB_DEMO and cloud_ai.configured() and llm_allowed(), 'remaining':left}
 
 def generate_advice(user,task_id,sql,external,attempt_id=None,language="ru"):
     task=next((t for t in TASKS if t[0]==task_id),None)
     if not task: raise HTTPException(404,'Задание не найдено')
-    if WEB_DEMO:
+    if WEB_DEMO and not teacher_ai.local_configured():
         result=advise(task,sql,False)
         if external:
             result['cloud_status']='unavailable'
@@ -373,7 +374,7 @@ def generate_advice(user,task_id,sql,external,attempt_id=None,language="ru"):
         with db() as c: result['remaining']=cloud_ai.remaining(c,user['id'])
     else:
         if external and not llm_allowed(): raise HTTPException(403,'Локальная LLM отключена администратором')
-        try: result=advise(task,sql,external)
+        try: result=advise(task,sql,external,language=language)
         except ValueError as e: raise HTTPException(503,str(e))
     with db() as c:
         c.execute('INSERT INTO mentor_ai_log(user_id,task_id,attempt_id,result_json) VALUES(%s,%s,%s,%s)',(user['id'],task_id,attempt_id,json.dumps(result,ensure_ascii=False)))
@@ -394,9 +395,30 @@ def ai_history(authorization:str|None=Header(default=None)):
 def ai_draft(attempt_id:int,data:DraftRequest,authorization:str|None=Header(default=None)):
     u=require_teacher(authorization)
     with db() as c:
-        c.execute("SELECT a.task_id,a.query_text FROM practice_attempts a JOIN users u ON u.id=a.user_id WHERE a.id=%s AND u.role='student' AND "+TEACHER_SCOPE,(attempt_id,u['id'])); a=c.fetchone()
+        c.execute("SELECT a.task_id,a.query_text,a.user_id FROM practice_attempts a JOIN users u ON u.id=a.user_id WHERE a.id=%s AND u.role='student' AND "+TEACHER_SCOPE,(attempt_id,u['id'])); a=c.fetchone()
     if not a: raise HTTPException(404,'Попытка не найдена')
-    return generate_advice(u,a['task_id'],a['query_text'],data.external,attempt_id,language=data.language)
+    with db() as c:
+        c.execute("SELECT r.score,rc.criteria_json FROM teacher_reviews r JOIN practice_attempts a ON a.id=r.attempt_id JOIN users u ON u.id=a.user_id LEFT JOIN review_criteria rc ON rc.attempt_id=a.id WHERE a.user_id=%s AND a.id<%s AND u.role='student' AND "+TEACHER_SCOPE+" ORDER BY a.id DESC LIMIT 100",(a['user_id'],attempt_id,u['id']))
+        history=teacher_ai.summarize(c.fetchall())
+    task=next((t for t in TASKS if t[0]==a['task_id']),None)
+    if not task: raise HTTPException(404,'Задание не найдено')
+    result=advise(task,a['query_text'],False)
+    if a['task_id'] in SYNTAX_ONLY: result['criteria'][2]=None
+    result['history']=history
+    if data.external and teacher_ai.local_configured():
+        if not llm_allowed(): raise HTTPException(403,'Локальная LLM отключена администратором')
+        try: result=teacher_ai.request_model(task,a['query_text'],result,history,data.language)
+        except (OSError,ValueError,TypeError,KeyError,IndexError):
+            result['local_status']='unavailable'
+    elif data.external:
+        # Preserve existing cloud hints; cloud model does not assign grades.
+        result=generate_advice(u,a['task_id'],a['query_text'],True,attempt_id,language=data.language)
+        if a['task_id'] in SYNTAX_ONLY: result['criteria'][2]=None
+        result['history']=history
+        return result
+    with db() as c:
+        c.execute('INSERT INTO mentor_ai_log(user_id,task_id,attempt_id,result_json) VALUES(%s,%s,%s,%s)',(u['id'],a['task_id'],attempt_id,json.dumps(result,ensure_ascii=False)))
+    return result
 
 # v0.7: analytics, read-only; students only see their own data.
 @app.get('/api/analytics')
@@ -441,7 +463,7 @@ def llm_allowed():
     with db() as c:
         c.execute('SELECT llm_allowed FROM platform_settings WHERE id=1')
         row=c.fetchone()
-    return bool(row and row['llm_allowed']) and (cloud_ai.configured() if WEB_DEMO else os.getenv('LOCAL_LLM_ENABLED')=='1')
+    return bool(row and row['llm_allowed']) and (teacher_ai.local_configured() or (WEB_DEMO and cloud_ai.configured()))
 
 def require_admin(auth):
     u=me(auth)
@@ -466,7 +488,7 @@ def admin_overview(authorization:str|None=Header(default=None)):
     try:
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open('http://127.0.0.1:8080/health',timeout=2) as r: ready=r.status==200
     except OSError: ready=False
-    return dict(users=users,groups=groups,attempts=attempts,reviews=reviews,logs=logs,llm_allowed=allowed,llm_configured=cloud_ai.configured() if WEB_DEMO else os.getenv('LOCAL_LLM_ENABLED')=='1',llm_ready=ready if not WEB_DEMO else False,cloud_configured=WEB_DEMO and cloud_ai.configured())
+    return dict(users=users,groups=groups,attempts=attempts,reviews=reviews,logs=logs,llm_allowed=allowed,llm_configured=teacher_ai.local_configured() or (WEB_DEMO and cloud_ai.configured()),llm_ready=ready if teacher_ai.local_configured() else False,cloud_configured=WEB_DEMO and cloud_ai.configured())
 
 class GroupInput(BaseModel):
     name:str=Field(min_length=1,max_length=100)

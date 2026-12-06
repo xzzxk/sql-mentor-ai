@@ -95,3 +95,14 @@
 ## Ссылки
 - Репозиторий: https://github.com/xzzxk/sql-mentor-ai
 - Веб-демо: https://sql-mentor-ai-zuwr.onrender.com
+
+## Web Edition v2.5.1 — 03.12.2026
+- Добавлены настройки профиля и смена собственного никнейма с ограничением раз в 30 суток.
+- Ограничение хранится в базе по ID пользователя; проверка и изменение выполняются в одной транзакции с блокировкой.
+- Интерфейс переведён на русский, казахский и английский.
+- Четыре теста логики на SQLite пройдены; развёртывание и проверка Neon ещё не выполнены.
+
+### v2.7 — Local AI and teacher grading (development update)
+- Added six filled range sliders and weighted grade preview; teacher confirmation retained.
+- Added local Qwen advisory logic/quality scores with evidence and separate prior-grade analysis.
+- Added isolated loopback demo launcher and seven unit tests. Public cloud deployment and real model integration still require testing.

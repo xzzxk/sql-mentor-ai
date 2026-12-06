@@ -21,3 +21,7 @@
 ## Web Edition v2.0
 
 Учебная среда создаётся заново для каждой попытки. Основная PostgreSQL не принимает пользовательские учебные SQL-команды. Проверка заданий 19–31 ограничена допустимыми шаблонами. Запуск тестов: `python -m unittest discover -s tests -v`. Проверены эталонные решения всех 31 заданий, отклонение недопустимых команд, сброс учебной среды и транзакции. Облачное развёртывание и полный аудит прав требуют проверки.
+
+## v2.7 — local AI and teacher grading
+
+See [README_v27_teacher_ai.md](README_v27_teacher_ai.md) for update installation, isolated local demo, sliders and grading safeguards.

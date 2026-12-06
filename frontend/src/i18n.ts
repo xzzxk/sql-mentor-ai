@@ -1,5 +1,11 @@
 export type Lang = "ru" | "kk" | "en";
 const dictionary: Record<string,[string,string]> = {
+"Предыдущие оценки": ["Previous grades", "Алдыңғы бағалар"],
+"Количество оценок": ["Number of grades", "Бағалар саны"],
+"История не влияет автоматически на текущую оценку.": ["History does not automatically affect the current grade.", "Алдыңғы бағалар ағымдағы бағаға автоматты түрде әсер етпейді."],
+"Рекомендация": ["Recommendation", "Ұсыныс"],
+"Локальная модель недоступна. Используется диагностика.": ["Local model unavailable. Using diagnostics.", "Жергілікті модель қолжетімсіз. Диагностика қолданылуда."],
+
 "Настройки профиля": ["Profile settings", "Профиль баптаулары"],
 "Никнейм": ["Nickname", "Лақап ат"],
 "Никнейм можно менять один раз в 30 дней": ["You can change your nickname once every 30 days", "Лақап атты 30 күнде бір рет өзгертуге болады"],
@@ -10,8 +16,8 @@ const dictionary: Record<string,[string,string]> = {
 
 "Для демонстрационного входа используйте вымышленные данные и отдельный пароль.": ["Use fictional data and a separate password for demo sign-in.", "Демонстрациялық кіру үшін ойдан шығарылған деректер мен бөлек құпиясөзді пайдаланыңыз."],
 "Демонстрационный вход": ["Demo sign-in", "Демонстрациялық кіру"],
-"SQL MENTOR AI / 2.5.1": ["SQL MENTOR AI / 2.5.1", "SQL MENTOR AI / 2.5.1"],
-"Учебная платформа · v2.5.1": ["Learning platform · v2.5.1", "Оқу платформасы · v2.5.1"],
+"SQL MENTOR AI / 2.7": ["SQL MENTOR AI / 2.7", "SQL MENTOR AI / 2.7"],
+"Учебная платформа · v2.7": ["Learning platform · v2.7", "Оқу платформасы · v2.7"],
 "Вход с настоящей почтой": ["Sign in with a real email", "Нақты электрондық пошта арқылы кіру"],
 "Почта обрабатывается Firebase. В Neon сохраняются учебный псевдоним, роль и результаты. Преподаватель видит учебную активность своей группы.": ["Firebase processes your email. Neon stores your learning alias, role and results. Teachers can see activity in their own groups.", "Электрондық поштаны Firebase өңдейді. Neon оқу бүркеншік атын, рөлді және нәтижелерді сақтайды. Оқытушы өз тобының оқу белсенділігін көреді."],
 "Я ознакомился с правилами обработки данных": ["I have read the data handling information", "Деректерді өңдеу туралы ақпаратпен таныстым"],
