@@ -1,0 +1,17 @@
+# SQL Mentor AI v2.5 — Firebase Authentication (pilot)
+
+## Installation
+This update is based on the v2.4 archive. Overlay the listed files at the existing project root. Preserve the locally updated `frontend/package.json` and `frontend/package-lock.json` (Vite 6.4.6), existing environment variables and database. No full npm Firebase package is needed: the client dynamically loads only Firebase App and Auth 13.4.0 from the official CDN, and only when enabled. The backend adds PyJWT with cryptographic support. Deployment installs the Python dependency automatically.
+
+## Production remains disabled by default
+The school administrator must own and operate the provider account under its terms, approve privacy/retention rules, verify the school's authorized domain, email/password and Google provider configuration, set a server-enforced Firebase password policy, and test registration, verification, recovery and sign-in on a separate pilot project with fictional test data before any real student data is processed. No private keys or real project configuration are included here. The server exposes public web configuration only when explicitly enabled by the responsible administrator. See `backend/firebase_auth.py` for configuration contract; do not publish service-account keys or tokens. Official references: https://firebase.google.com/docs/auth/admin/verify-id-tokens and https://firebase.google.com/docs/auth/web/start.
+
+## Design and limitations
+- Demo login is unchanged. New Firebase identities are linked by a hash of the project ID and UID, never by matching email. Existing user IDs and grades are unchanged.
+- Verified email and supported sign-in provider are required. Passwords and real email addresses are managed by Firebase; Neon receives a pseudonymous student alias, not the actual email or password. The random local password hash is not usable for local login; local password changes/resets for these accounts are refused. New accounts start as students. Teachers see the same group-scoped activity as before.
+- The backend verifies RS256 signatures using Google certificates and checks the token's issuer, audience, expiry, UID and email verification. App session lasts up to 15 minutes. Firebase revocation is NOT checked online; password reset or provider-side account disable may leave an already issued ID token valid until its expiry. App blocking is checked independently. Full production deployment requires review of revocation, provider abuse controls, account deletion/retention and user support. A checkbox is not a substitute for a lawful basis or an approved privacy notice.
+- Kazakh, Russian and English are used in the app. Firebase-managed messages use English as a fallback for Kazakh; provider-controlled email and Google screens may use other languages. The frontend's password check is advisory; configure the provider's server-side password policy before deployment.
+- SQL activity logs are not proof of cheating. Only approved demo data should be used until the institution has accepted the production privacy and security design.
+
+## Verification
+From the project root after installing backend dependencies, run `python -m unittest discover -s tests -p test_firebase_auth.py`. Tests use synthetic signed tokens; they do not contact the provider. Run `npm.cmd run build` in frontend to verify the real build. Test live provider and Neon integration separately. CDN dependencies are not covered by npm audit.
