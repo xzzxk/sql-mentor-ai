@@ -1,0 +1,10 @@
+import React,{useEffect,useState} from 'react';
+import {t,getLanguage} from './i18n';
+type Props={api:(path:string,body?:object,token?:string)=>Promise<any>,token:string,query:string,count:number};
+type Advice={summary:string,strengths:string,improvements:string,plan:string,teacher_note:string,task_ids:number[]};
+export default function ProgressAI({api,token,query,count}:Props){
+ const [enabled,E]=useState(false),[busy,B]=useState(false),[result,R]=useState<Advice|null>(null),[error,X]=useState('');
+ useEffect(()=>{let active=true;api('teacher/progress-ai/status',undefined,token).then(v=>{if(active)E(v.enabled===true)}).catch(()=>{if(active)E(false)});return()=>{active=false}},[api,token]);
+ async function analyze(){B(true);R(null);X('');try{const q=new URLSearchParams(query);q.set('lang',getLanguage());const v=await api('teacher/progress-ai?'+q,{},token);R(v.result);}catch(e){X(e instanceof Error?e.message:'Не удалось получить рекомендации Qwen');}finally{B(false)}}
+ return <section className="progress-ai"><h3>{t('Интеллектуальный анализ успеваемости')}</h3><p>{t('Рекомендации не изменяют официальные оценки. Проверьте их по учебным результатам.')}</p>{!enabled&&<p>{t('Qwen доступна только в изолированном локальном демо с вымышленными данными.')}</p>}<button type="button" className="secondary" disabled={!enabled||busy||!count} onClick={analyze}>{t(busy?'Qwen анализирует статистику…':'Анализ успеваемости с помощью ИИ')}</button>{!count&&<p>{t('Нет оценок для анализа')}</p>}{error&&<p role="alert">{t(error)}</p>}{result&&<div className="grade-history" aria-live="polite">{([['Обзор результатов','summary'],['Сильные стороны','strengths'],['Что улучшить','improvements'],['План обучения','plan'],['Рекомендации преподавателю','teacher_note']] as const).map(([label,key])=><div key={key}><h4>{t(label)}</h4><p>{result[key]}</p></div>)}<h4>{t('Дополнительные задания')}</h4><p>{result.task_ids.length?result.task_ids.map(id=>`#${id}`).join(', '):'—'}</p><small>{t('Локальная Qwen · предварительные рекомендации')}</small></div>}</section>
+}

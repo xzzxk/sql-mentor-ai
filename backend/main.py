@@ -23,6 +23,7 @@ import nickname
 import teacher_ai
 import grade_analytics
 import grade_export
+import progress_ai
 from datetime import date
 from fastapi import Request
 from mysql_lab import run as run_lab
@@ -311,6 +312,24 @@ def scoped_grade_rows(student_id,task_id,start,end,authorization):
 @app.get('/api/teacher/grade-analytics')
 def teacher_grade_analytics(student_id:int|None=None,task_id:int|None=None,start:date|None=None,end:date|None=None,authorization:str|None=Header(default=None)):
     return grade_analytics.report(scoped_grade_rows(student_id,task_id,start,end,authorization))
+
+@app.get('/api/teacher/progress-ai/status')
+def teacher_progress_status(authorization:str|None=Header(default=None)):
+    require_teacher(authorization)
+    return {'enabled':progress_ai.enabled() and llm_allowed()}
+
+@app.post('/api/teacher/progress-ai')
+def teacher_progress_ai(student_id:int|None=None,task_id:int|None=None,start:date|None=None,end:date|None=None,lang:str='ru',authorization:str|None=Header(default=None)):
+    require_teacher(authorization)
+    if not progress_ai.enabled() or not llm_allowed():
+        raise HTTPException(403,'Локальный анализ успеваемости недоступен')
+    report=grade_analytics.report(scoped_grade_rows(student_id,task_id,start,end,authorization))
+    if not report['count']: raise HTTPException(422,'Нет оценок для анализа')
+    try:
+        result=progress_ai.request_model(report,lang)
+    except (OSError,ValueError,TypeError,KeyError,IndexError,AttributeError):
+        raise HTTPException(503,'Не удалось получить рекомендации Qwen')
+    return Response(json.dumps({'result':result,'count':report['count'],'students':report['students']},ensure_ascii=False),media_type='application/json',headers={'Cache-Control':'no-store'})
 
 @app.get('/api/teacher/grade-export/{fmt}')
 def teacher_grade_export(fmt:str,student_id:int|None=None,task_id:int|None=None,start:date|None=None,end:date|None=None,lang:str='ru',authorization:str|None=Header(default=None)):

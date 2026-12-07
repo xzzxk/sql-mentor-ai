@@ -22,3 +22,6 @@ header .language-switch{width:auto;max-width:165px;min-width:110px;margin:0;padd
 .grade-ai{color:var(--cyan);display:block;margin-top:6px}.grade-total,.grade-history progress{width:100%;accent-color:var(--purple)}
 .grade-history{padding:12px;margin:12px 0;border:1px solid var(--line);border-radius:12px}.grade-history small{display:block}
 .grade-analytics{margin-bottom:20px}.grade-filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin:16px 0}.grade-filters label{display:flex;flex-direction:column;gap:6px}.grade-filters input,.grade-filters select{width:100%;min-width:0;color:inherit;background:#182438;border:1px solid #39465c;border-radius:8px;padding:9px}.grade-analytics svg{display:block;max-width:none}.grade-analytics .metrics{margin:18px 0}
+
+.progress-ai{margin-top:1.5rem;padding:1rem;border:1px solid #34415a;border-radius:14px;background:rgba(10,17,32,.35)}
+.progress-ai h4{color:#8edbd9;margin-bottom:.3rem}.progress-ai p{white-space:pre-wrap;overflow-wrap:anywhere}
