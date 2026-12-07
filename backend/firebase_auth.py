@@ -1,6 +1,7 @@
 """Verify Firebase ID tokens using the official Google signing certificates."""
 import json, os, re, time, threading
-from urllib.request import urlopen
+from urllib.request import urlopen, Request, build_opener, ProxyHandler, HTTPRedirectHandler
+from urllib.parse import urlencode
 from cryptography import x509
 import jwt
 
@@ -49,3 +50,40 @@ def verify(token, project_id, keys=None):
     if claims.get('email_verified') is not True or not isinstance(claims.get('email'),str): raise ValueError('unverified email')
     if claims.get('firebase',{}).get('sign_in_provider') not in ('password','google.com'): raise ValueError('provider not allowed')
     return claims
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def validate_account(account, claims):
+    # Account lookup returns the revocation boundary in epoch seconds.
+    if not isinstance(account, dict) or account.get('localId') != claims['sub']:
+        raise ValueError('identity mismatch')
+    if account.get('disabled', False) is not False or account.get('emailVerified') is not True:
+        raise ValueError('account unavailable')
+    if account.get('email') != claims['email']:
+        raise ValueError('email changed')
+    valid_since = account.get('validSince')
+    if not isinstance(valid_since, (str, int)) or isinstance(valid_since, bool) or not str(valid_since).isdigit():
+        raise ValueError('missing revocation boundary')
+    if claims['auth_time'] < int(valid_since):
+        raise ValueError('token revoked')
+
+
+def check_account(token, claims, api_key):
+    # Token stays in memory and is sent only to Google's HTTPS endpoint.
+    url = 'https://identitytoolkit.googleapis.com/v1/accounts:lookup?' + urlencode({'key': api_key})
+    req = Request(url, data=json.dumps({'idToken': token}).encode(),
+                  headers={'Content-Type': 'application/json'}, method='POST')
+    with build_opener(ProxyHandler({}), NoRedirect()).open(req, timeout=8) as resp:
+        data = json.loads(resp.read(1000000))
+    users = data.get('users')
+    if not isinstance(users, list) or len(users) != 1:
+        raise ValueError('account unavailable')
+    validate_account(users[0], claims)
+
+
+def session_expiry(claims, now=None):
+    return min(int(time.time() if now is None else now) + 300, int(claims['exp']))

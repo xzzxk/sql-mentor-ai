@@ -2,7 +2,7 @@
 import json
 import os
 import urllib.request
-from teacher_ai import LOCK, LANG, local_configured
+from teacher_ai import NoRedirect, LOCK, LANG, local_configured
 import rag
 
 
@@ -98,7 +98,7 @@ def request_model(report, language):
     req=urllib.request.Request('http://127.0.0.1:8080/v1/chat/completions',data=json.dumps(payload).encode(),headers=headers,method='POST')
     if not LOCK.acquire(blocking=False): raise ValueError('Local AI busy')
     try:
-        opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        opener=urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
         with opener.open(req,timeout=240) as response:
             raw=json.loads(response.read(1000000))
         obj=json.loads(raw['choices'][0]['message']['content'])

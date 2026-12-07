@@ -100,6 +100,10 @@ def limit_auth(action, identity, per_limit, global_limit, seconds):
     if not allowed:
         raise HTTPException(429,'Слишком много попыток. Повторите позже.',headers={'Retry-After':str(seconds)})
 
+def limit_local_ai(uid):
+    # Shared quota across chat, hints and teacher analysis; reserve before inference.
+    limit_auth('local_ai', str(uid), 10, 30, 60)
+
 class Register(BaseModel):
     name: str = Field(min_length=1,max_length=100)
     email: str = Field(min_length=3,max_length=254,pattern=r'^[^\s@]+@[^\s@]+\.[^\s@]+$')
@@ -131,6 +135,7 @@ def firebase_login(data:FirebaseLogin):
     limit_auth('firebase', 'exchange', 120, 120, 300)
     try:
         claims=firebase_auth.verify(data.id_token,config['projectId'])
+        firebase_auth.check_account(data.id_token,claims,config['apiKey'])
     except Exception:
         raise HTTPException(401,'Не удалось подтвердить вход Firebase')
     identity=digest(config['projectId']+':'+claims['sub'])
@@ -151,7 +156,7 @@ def firebase_login(data:FirebaseLogin):
             c.execute('SELECT blocked FROM admin_user_state WHERE user_id=%s',(uid,)); state=c.fetchone()
             if state and state['blocked']: raise HTTPException(403,'Аккаунт заблокирован')
             token=secrets.token_urlsafe(32)
-            expires=min(int(time.time())+900,int(claims['exp']))
+            expires=firebase_auth.session_expiry(claims)
             c.execute('DELETE FROM sessions WHERE expires<=%s',(int(time.time()),))
             c.execute('INSERT INTO sessions VALUES(%s,%s,%s)',(digest(token),uid,expires))
     except psycopg.Error:
@@ -322,11 +327,12 @@ def teacher_progress_status(authorization:str|None=Header(default=None)):
 
 @app.post('/api/teacher/progress-ai')
 def teacher_progress_ai(student_id:int|None=None,task_id:int|None=None,start:date|None=None,end:date|None=None,lang:str='ru',authorization:str|None=Header(default=None)):
-    require_teacher(authorization)
+    u=require_teacher(authorization)
     if not progress_ai.enabled() or not llm_allowed():
         raise HTTPException(403,'Локальный анализ успеваемости недоступен')
     report=grade_analytics.report(scoped_grade_rows(student_id,task_id,start,end,authorization))
     if not report['count']: raise HTTPException(422,'Нет оценок для анализа')
+    limit_local_ai(u['id'])
     try:
         result=progress_ai.request_model(report,lang)
     except (OSError,ValueError,TypeError,KeyError,IndexError,AttributeError):
@@ -462,6 +468,7 @@ def chat_send(cid:str,data:ChatQuestion,authorization:str|None=Header(default=No
     with db() as c: row=chat_ai.get_chat(c,uid,cid)
     if not row: raise HTTPException(404,'Chat not found')
     if len(row['messages'])>=chat_ai.MAX_MESSAGES: raise HTTPException(409,'Chat full; create a new chat')
+    limit_local_ai(uid)
     try: answer,sources=chat_ai.request(data.task_id,data.language,row['messages'],data.question.strip())
     except (OSError,ValueError,KeyError,IndexError,TypeError): raise HTTPException(503,'Local model unavailable or busy')
     if chat_user(authorization)!=uid: raise HTTPException(403,'Session changed')
@@ -494,6 +501,7 @@ def generate_advice(user,task_id,sql,external,attempt_id=None,language="ru"):
         with db() as c: result['remaining']=cloud_ai.remaining(c,user['id'])
     else:
         if external and not llm_allowed(): raise HTTPException(403,'Локальная LLM отключена администратором')
+        if external: limit_local_ai(user['id'])
         try: result=advise(task,sql,external,language=language)
         except ValueError as e: raise HTTPException(503,str(e))
     with db() as c:
@@ -527,6 +535,7 @@ def ai_draft(attempt_id:int,data:DraftRequest,authorization:str|None=Header(defa
     result['history']=history
     if data.external and teacher_ai.local_configured():
         if not llm_allowed(): raise HTTPException(403,'Локальная LLM отключена администратором')
+        limit_local_ai(u['id'])
         try: result=teacher_ai.request_model(task,a['query_text'],result,history,data.language)
         except (OSError,ValueError,TypeError,KeyError,IndexError):
             result['local_status']='unavailable'

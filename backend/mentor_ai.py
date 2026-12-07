@@ -1,7 +1,7 @@
 import json, os, re, urllib.request, urllib.error, sqlite3
 from practice import TASKS, META, check
 import rag
-from teacher_ai import LOCK
+from teacher_ai import NoRedirect, LOCK
 
 
 def assess(task, sql):
@@ -29,7 +29,7 @@ def advise(task, sql, external=False, language="ru"):
     try:
         headers={'Content-Type':'application/json'}
         if os.getenv('LOCAL_LLM_API_KEY'): headers['Authorization']='Bearer '+os.environ['LOCAL_LLM_API_KEY']
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
         with opener.open(urllib.request.Request('http://127.0.0.1:8080/v1/models',headers=headers), timeout=5) as response:
             model = json.loads(response.read(1000000))['data'][0]['id']
         payload = {'model':model,'messages':[{'role':'user','content':prompt}], 'temperature':0.2,'max_tokens':500,'stream':False,'response_format':{'type':'json_object'}}
