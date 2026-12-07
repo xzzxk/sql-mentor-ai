@@ -24,6 +24,7 @@ import teacher_ai
 import grade_analytics
 import grade_export
 import progress_ai
+import chat_ai
 from datetime import date
 from fastapi import Request
 from mysql_lab import run as run_lab
@@ -69,6 +70,7 @@ async def lifespan(app):
                 c.execute("CREATE TABLE IF NOT EXISTS auth_rate_limits (scope VARCHAR(100) NOT NULL, bucket BIGINT NOT NULL, hits INT NOT NULL, expires BIGINT NOT NULL, PRIMARY KEY(scope,bucket))")
                 c.execute("CREATE TABLE IF NOT EXISTS firebase_identities (identity_hash CHAR(64) PRIMARY KEY, user_id INT UNIQUE NOT NULL, FOREIGN KEY(user_id) REFERENCES users(id))")
                 c.execute(nickname.SCHEMA)
+                if chat_ai.enabled(): c.execute(chat_ai.SCHEMA)
                 c.execute("INSERT IGNORE INTO platform_settings(id,llm_allowed) VALUES(1,TRUE)")
             break
         except (mysql.connector.Error, sqlite3.Error, psycopg.Error):
@@ -398,6 +400,74 @@ class AdviceRequest(BaseModel):
 class DraftRequest(BaseModel):
     external:bool=False
     language:str=Field(default="ru",pattern="^(ru|kk|en)$")
+
+class ChatTitle(BaseModel):
+    title:str=Field(min_length=1,max_length=80)
+
+class ChatQuestion(BaseModel):
+    task_id:int
+    language:str=Field(default='ru',pattern='^(ru|kk|en)$')
+    question:str=Field(min_length=1,max_length=800)
+
+
+def chat_user(authorization):
+    u=me(authorization)
+    if not chat_ai.enabled() or not llm_allowed(): raise HTTPException(403,'Local chat unavailable')
+    return u['id']
+
+@app.get('/api/chat/status')
+def chat_status(authorization:str|None=Header(default=None)):
+    me(authorization)
+    return {'enabled':chat_ai.enabled() and llm_allowed()}
+
+@app.get('/api/chat/list')
+def chat_list(authorization:str|None=Header(default=None)):
+    uid=chat_user(authorization)
+    with db() as c: return chat_ai.list_chats(c,uid)
+
+@app.post('/api/chat/create')
+def chat_create(data:ChatTitle,authorization:str|None=Header(default=None)):
+    uid=chat_user(authorization)
+    if not data.title.strip(): raise HTTPException(422,'Empty title')
+    with db() as c:
+        try: return {'id':chat_ai.create(c,uid,data.title.strip())}
+        except ValueError: raise HTTPException(409,'Chat limit reached (20)')
+
+@app.get('/api/chat/{cid}')
+def chat_get(cid:str,authorization:str|None=Header(default=None)):
+    uid=chat_user(authorization)
+    with db() as c: row=chat_ai.get_chat(c,uid,cid)
+    if not row: raise HTTPException(404,'Chat not found')
+    return row
+
+@app.post('/api/chat/{cid}/rename')
+def chat_rename(cid:str,data:ChatTitle,authorization:str|None=Header(default=None)):
+    uid=chat_user(authorization)
+    if not data.title.strip(): raise HTTPException(422,'Empty title')
+    with db() as c:
+        if not chat_ai.get_chat(c,uid,cid): raise HTTPException(404,'Chat not found')
+        chat_ai.rename(c,uid,cid,data.title.strip())
+    return {'ok':True}
+
+@app.post('/api/chat/{cid}/delete')
+def chat_delete(cid:str,authorization:str|None=Header(default=None)):
+    uid=chat_user(authorization)
+    with db() as c: chat_ai.delete(c,uid,cid)
+    return {'ok':True}
+
+@app.post('/api/chat/{cid}/send')
+def chat_send(cid:str,data:ChatQuestion,authorization:str|None=Header(default=None)):
+    uid=chat_user(authorization)
+    if data.task_id not in META or not data.question.strip(): raise HTTPException(422,'Invalid question or task')
+    with db() as c: row=chat_ai.get_chat(c,uid,cid)
+    if not row: raise HTTPException(404,'Chat not found')
+    if len(row['messages'])>=chat_ai.MAX_MESSAGES: raise HTTPException(409,'Chat full; create a new chat')
+    try: answer,sources=chat_ai.request(data.task_id,data.language,row['messages'],data.question.strip())
+    except (OSError,ValueError,KeyError,IndexError,TypeError): raise HTTPException(503,'Local model unavailable or busy')
+    if chat_user(authorization)!=uid: raise HTTPException(403,'Session changed')
+    with db() as c:
+        if not chat_ai.append(c,uid,cid,row['messages'],data.question.strip(),answer,sources,data.task_id): raise HTTPException(409,'Chat changed; reload')
+        return chat_ai.get_chat(c,uid,cid)
 
 @app.get('/api/ai/status')
 def ai_status(authorization:str|None=Header(default=None)):

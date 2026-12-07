@@ -25,3 +25,7 @@ header .language-switch{width:auto;max-width:165px;min-width:110px;margin:0;padd
 
 .progress-ai{margin-top:1.5rem;padding:1rem;border:1px solid #34415a;border-radius:14px;background:rgba(10,17,32,.35)}
 .progress-ai h4{color:#8edbd9;margin-bottom:.3rem}.progress-ai p{white-space:pre-wrap;overflow-wrap:anywhere}
+
+.tutor-chat{display:grid;grid-template-columns:minmax(150px,1fr) minmax(0,3fr);gap:16px}.tutor-chat article{min-width:0}.tutor-chat article:first-child button{display:block;width:100%;margin:8px 0;overflow-wrap:anywhere}.tutor-messages{max-height:60vh;overflow-y:auto;margin:16px 0}.tutor-message{padding:14px;margin:10px 0;border:1px solid #39435b;border-radius:12px;background:#182238}.tutor-message.user{background:#29274a;margin-left:10%}.tutor-message pre{white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;font-family:inherit;margin:12px 0}.tutor-message small{display:block;margin-bottom:8px}.tutor-chat textarea{min-height:95px}@media(max-width:800px){.tutor-chat{grid-template-columns:1fr}}
+
+.tutor-code{background:#0c1424;border:1px solid #39435b;border-radius:8px;padding:12px;margin:10px 0}.tutor-code pre{font-family:Consolas,monospace}.tutor-keyword{color:#83b4ff;font-weight:600}
