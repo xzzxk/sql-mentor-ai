@@ -25,6 +25,7 @@ import grade_analytics
 import grade_export
 import progress_ai
 import chat_ai
+import ai_bridge
 from datetime import date
 from fastapi import Request
 from mysql_lab import run as run_lab
@@ -296,6 +297,39 @@ def require_teacher(authorization):
     if u['role']!='teacher':
         raise HTTPException(403,'Требуется роль преподавателя')
     return u
+
+# A fixed synthetic connection test; actual educational inference remains private.
+@app.get('/api/teacher/bridge/status')
+def bridge_status(authorization:str|None=Header(default=None)):
+    u=require_teacher(authorization)
+    if not ai_bridge.enabled(): return {'enabled':False,'online':False,'state':'idle','answer':None}
+    return {'enabled':True,**ai_bridge.PILOT.status(u['id'])}
+
+@app.post('/api/teacher/bridge/test')
+def bridge_test(authorization:str|None=Header(default=None)):
+    u=require_teacher(authorization)
+    if not ai_bridge.enabled() or not llm_allowed(): raise HTTPException(403,'Pilot disabled')
+    limit_auth('bridge_test',str(u['id']),2,4,60)
+    try: ai_bridge.PILOT.start(u['id'])
+    except ValueError as e: raise HTTPException(409,str(e))
+    return {'ok':True}
+
+@app.post('/api/bridge/poll')
+def bridge_poll(authorization:str|None=Header(default=None)):
+    if not ai_bridge.authorized(authorization): raise HTTPException(403,'Pilot unavailable')
+    return ai_bridge.PILOT.poll()
+
+class BridgeResult(BaseModel):
+    job_id:str=Field(pattern=r'^[a-f0-9]{32}$')
+    answer:str=Field(max_length=1600)
+    failed:bool=False
+
+@app.post('/api/bridge/finish')
+def bridge_finish(data:BridgeResult,authorization:str|None=Header(default=None)):
+    if not ai_bridge.authorized(authorization): raise HTTPException(403,'Pilot unavailable')
+    if not data.failed and not data.answer.strip(): raise HTTPException(422,'Empty answer')
+    if not ai_bridge.PILOT.finish(data.job_id,data.answer,data.failed): raise HTTPException(409,'Test expired')
+    return {'ok':True}
 
 @app.get('/api/teacher/students')
 def teacher_students(authorization:str|None=Header(default=None)):
