@@ -1,5 +1,7 @@
 export type Lang = "ru" | "kk" | "en";
 const dictionary: Record<string,[string,string]> = {
+"Учебные источники (RAG)": ["Course sources (RAG)", "Оқу дереккөздері (RAG)"],
+"Статистика проверена программно; порядок заданий предложен Qwen.": ["Statistics are computed by the application; Qwen suggests exercise order.", "Статистика бағдарламада есептелген; тапсырмалар ретін Qwen ұсынды."],
 "Интеллектуальный анализ успеваемости": ["AI learning progress analysis", "Үлгерімді зияткерлік талдау"],
 "Рекомендации не изменяют официальные оценки. Проверьте их по учебным результатам.": ["Recommendations do not change official grades. Check them against learning results.", "Ұсыныстар ресми бағаларды өзгертпейді. Оларды оқу нәтижелерімен салыстырыңыз."],
 "Qwen доступна только в изолированном локальном демо с вымышленными данными.": ["Qwen is available only in the isolated local demo with fictional data.", "Qwen тек ойдан шығарылған деректері бар оқшауланған жергілікті демода қолжетімді."],
@@ -53,7 +55,7 @@ const dictionary: Record<string,[string,string]> = {
 "Для демонстрационного входа используйте вымышленные данные и отдельный пароль.": ["Use fictional data and a separate password for demo sign-in.", "Демонстрациялық кіру үшін ойдан шығарылған деректер мен бөлек құпиясөзді пайдаланыңыз."],
 "Демонстрационный вход": ["Demo sign-in", "Демонстрациялық кіру"],
 "SQL MENTOR AI / 2.8.1": ["SQL MENTOR AI / 2.8.1", "SQL MENTOR AI / 2.8.1"],
-"Учебная платформа · v2.8.2": ["Learning platform · v2.8.2", "Оқу платформасы · v2.8.2"],
+"Учебная платформа · v2.9": ["Learning platform · v2.9", "Оқу платформасы · v2.9"],
 "Вход с настоящей почтой": ["Sign in with a real email", "Нақты электрондық пошта арқылы кіру"],
 "Почта обрабатывается Firebase. В Neon сохраняются учебный псевдоним, роль и результаты. Преподаватель видит учебную активность своей группы.": ["Firebase processes your email. Neon stores your learning alias, role and results. Teachers can see activity in their own groups.", "Электрондық поштаны Firebase өңдейді. Neon оқу бүркеншік атын, рөлді және нәтижелерді сақтайды. Оқытушы өз тобының оқу белсенділігін көреді."],
 "Я ознакомился с правилами обработки данных": ["I have read the data handling information", "Деректерді өңдеу туралы ақпаратпен таныстым"],
