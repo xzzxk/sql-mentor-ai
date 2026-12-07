@@ -7,7 +7,7 @@ import sqlite3
 import psycopg
 from pathlib import Path
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 WEB_DEMO = os.getenv("WEB_DEMO") == "1"
 if WEB_DEMO:
     if os.getenv("DATABASE_URL"):
@@ -22,6 +22,7 @@ import firebase_auth
 import nickname
 import teacher_ai
 import grade_analytics
+import grade_export
 from datetime import date
 from fastapi import Request
 from mysql_lab import run as run_lab
@@ -295,18 +296,33 @@ def teacher_students(authorization:str|None=Header(default=None)):
         c.execute("SELECT u.id,u.name,u.email,COUNT(a.id) AS attempts,COUNT(DISTINCT CASE WHEN a.verdict='correct' THEN a.task_id END) AS solved FROM users u LEFT JOIN practice_attempts a ON a.user_id=u.id WHERE u.role='student' AND "+TEACHER_SCOPE+" GROUP BY u.id,u.name,u.email ORDER BY u.name,u.id",(teacher['id'],))
         return c.fetchall()
 
-@app.get('/api/teacher/grade-analytics')
-def teacher_grade_analytics(student_id:int|None=None,task_id:int|None=None,start:date|None=None,end:date|None=None,authorization:str|None=Header(default=None)):
+def scoped_grade_rows(student_id,task_id,start,end,authorization):
     teacher=require_teacher(authorization)
     try:
         extra,args=grade_analytics.filters(student_id,task_id,start,end)
     except (ValueError,OverflowError):
         raise HTTPException(422,'Некорректный период')
     with db() as c:
-        c.execute("SELECT a.user_id,a.task_id,r.score,r.updated_at,rc.criteria_json FROM teacher_reviews r JOIN practice_attempts a ON a.id=r.attempt_id JOIN users u ON u.id=a.user_id LEFT JOIN review_criteria rc ON rc.attempt_id=a.id WHERE u.role='student' AND "+TEACHER_SCOPE+extra+" ORDER BY r.updated_at DESC LIMIT 10001",(teacher['id'],)+args)
+        c.execute("SELECT a.user_id,u.name AS student_name,a.task_id,r.score,r.updated_at,rc.criteria_json FROM teacher_reviews r JOIN practice_attempts a ON a.id=r.attempt_id JOIN users u ON u.id=a.user_id LEFT JOIN review_criteria rc ON rc.attempt_id=a.id WHERE u.role='student' AND "+TEACHER_SCOPE+extra+" ORDER BY r.updated_at DESC LIMIT 10001",(teacher['id'],)+args)
         rows=c.fetchall()
     if len(rows)>10000: raise HTTPException(422,'Сократите период отчёта')
-    return grade_analytics.report(rows)
+    return rows
+
+@app.get('/api/teacher/grade-analytics')
+def teacher_grade_analytics(student_id:int|None=None,task_id:int|None=None,start:date|None=None,end:date|None=None,authorization:str|None=Header(default=None)):
+    return grade_analytics.report(scoped_grade_rows(student_id,task_id,start,end,authorization))
+
+@app.get('/api/teacher/grade-export/{fmt}')
+def teacher_grade_export(fmt:str,student_id:int|None=None,task_id:int|None=None,start:date|None=None,end:date|None=None,lang:str='ru',authorization:str|None=Header(default=None)):
+    rows=scoped_grade_rows(student_id,task_id,start,end,authorization)
+    if fmt not in ('pdf','xlsx'): raise HTTPException(400,'Unsupported export format')
+    if fmt=='pdf' and len(rows)>2000: raise HTTPException(422,'Сократите период отчёта')
+    try:
+        data=getattr(grade_export,fmt)(rows,lang,student_id,task_id,start,end)
+    except RuntimeError:
+        raise HTTPException(503,'Report generation unavailable')
+    media='application/pdf' if fmt=='pdf' else 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    return Response(data,media_type=media,headers={'Content-Disposition':f'attachment; filename="sql-mentor-report.{fmt}"','Cache-Control':'no-store'})
 
 @app.get('/api/teacher/students/{student_id}/attempts')
 def teacher_attempts(student_id:int,authorization:str|None=Header(default=None)):

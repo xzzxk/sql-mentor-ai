@@ -1,5 +1,10 @@
 export type Lang = "ru" | "kk" | "en";
 const dictionary: Record<string,[string,string]> = {
+"Скачать PDF": ["Download PDF", "PDF жүктеу"],
+"Скачать Excel": ["Download Excel", "Excel жүктеу"],
+"Не удалось скачать отчёт": ["Could not download report", "Есепті жүктеу мүмкін болмады"],
+"Report generation unavailable": ["Report generation unavailable", "Есеп жасау қолжетімсіз"],
+"Отчёт содержит учебные псевдонимы и оценки. Храните файл безопасно.": ["The report contains learning aliases and grades. Store it securely.", "Есепте оқу бүркеншік аттары мен бағалар бар. Файлды қауіпсіз сақтаңыз."],
 "Расширенная аналитика оценок": ["Advanced grade analytics", "Бағалардың кеңейтілген талдауы"],
 "Последние сохранённые оценки работ, по дате обновления. Повторная оценка заменяет предыдущую.": ["Latest saved grades by update date. Regrading replaces the previous grade.", "Жұмыстардың соңғы сақталған бағалары жаңарту күні бойынша. Қайта бағалау алдыңғы бағаны ауыстырады."],
 "Вся группа": ["Whole group", "Бүкіл топ"],
@@ -31,8 +36,8 @@ const dictionary: Record<string,[string,string]> = {
 
 "Для демонстрационного входа используйте вымышленные данные и отдельный пароль.": ["Use fictional data and a separate password for demo sign-in.", "Демонстрациялық кіру үшін ойдан шығарылған деректер мен бөлек құпиясөзді пайдаланыңыз."],
 "Демонстрационный вход": ["Demo sign-in", "Демонстрациялық кіру"],
-"SQL MENTOR AI / 2.8.0": ["SQL MENTOR AI / 2.8.0", "SQL MENTOR AI / 2.8.0"],
-"Учебная платформа · v2.8.0": ["Learning platform · v2.8.0", "Оқу платформасы · v2.8.0"],
+"SQL MENTOR AI / 2.8.1": ["SQL MENTOR AI / 2.8.1", "SQL MENTOR AI / 2.8.1"],
+"Учебная платформа · v2.8.1": ["Learning platform · v2.8.1", "Оқу платформасы · v2.8.1"],
 "Вход с настоящей почтой": ["Sign in with a real email", "Нақты электрондық пошта арқылы кіру"],
 "Почта обрабатывается Firebase. В Neon сохраняются учебный псевдоним, роль и результаты. Преподаватель видит учебную активность своей группы.": ["Firebase processes your email. Neon stores your learning alias, role and results. Teachers can see activity in their own groups.", "Электрондық поштаны Firebase өңдейді. Neon оқу бүркеншік атын, рөлді және нәтижелерді сақтайды. Оқытушы өз тобының оқу белсенділігін көреді."],
 "Я ознакомился с правилами обработки данных": ["I have read the data handling information", "Деректерді өңдеу туралы ақпаратпен таныстым"],
