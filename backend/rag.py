@@ -24,3 +24,22 @@ def task_context(task_id, language='ru'):
 
 def citations(sources):
     return [{'id':x['id'],'title':x['title']} for x in sources]
+
+
+def chat_context(task_id, language, question, history):
+    """Prefer explicit SQL concepts in the question; use recent user context for follow-ups."""
+    import re
+    patterns = [(6,r'\bJOIN\b|соединени[еяй]|біріктіру'),(7,r'подзапрос|subquer|ішкі сұраныс'),(8,r'\bVIEW\b|представлени'),(9,r'\bPROCEDURE\b|\bFUNCTION\b|процедур'),(10,r'\bTRIGGER\b|триггер'),(11,r'\b(?:COMMIT|ROLLBACK|TRANSACTION)\b|транзакци'),(12,r'\bINDEX\b|индекс'),(5,r'\b(?:COUNT|SUM|AVG|MIN|MAX)\s*\(|\bGROUP BY\b|агрегат'),(2,r'\b(?:CREATE TABLE|ALTER TABLE|DROP TABLE|DDL)\b'),(3,r'\b(?:INSERT|UPDATE|DELETE|DML)\b'),(4,r'\b(?:SELECT|WHERE|ORDER BY|DISTINCT)\b')]
+    def match(text):
+        return next((i for i,pattern in patterns if re.search(pattern,text,re.I)),None)
+    topic=match(question)
+    if topic is None:
+        for m in reversed(history[-4:]):
+            if m.get('role')=='user':
+                topic=match(m.get('content',''))
+                if topic is not None: break
+    context=task_context(task_id,language)
+    if topic is not None:
+        lang=language if language in ('ru','kk','en') else 'ru'
+        context['course_sources']=[dict(id=topic,**LESSONS[topic-1][lang])]
+    return context

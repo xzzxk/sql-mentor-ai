@@ -66,4 +66,16 @@ class RAGTests(unittest.TestCase):
             self.assertEqual(r['sources'],[{'id':6,'title':'JOIN'}])
             payload=json.loads(op.return_value.open.call_args.args[0].data)
             self.assertIn('course_sources',payload['messages'][0]['content'])
+    def test_chat_explicit_topic(self):
+        import chat_ai
+        _, sources=chat_ai.payload(1,'ru',[],'Объясни INNER JOIN и LEFT JOIN')
+        self.assertEqual(sources[0]['id'],6)
+    def test_chat_followup_topic(self):
+        import chat_ai
+        _, sources=chat_ai.payload(1,'en',[{'role':'user','content':'Explain JOIN'}],'What if no match?')
+        self.assertEqual(sources[0]['id'],6)
+    def test_chat_new_topic_overrides_history(self):
+        import chat_ai
+        _, sources=chat_ai.payload(5,'kk',[{'role':'user','content':'JOIN'}],'COMMIT деген не?')
+        self.assertEqual(sources[0]['id'],11)
 if __name__=='__main__':unittest.main()
