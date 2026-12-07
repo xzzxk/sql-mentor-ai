@@ -4,10 +4,11 @@ import os
 import urllib.request
 from teacher_ai import NoRedirect, LOCK, LANG, local_configured
 import rag
+import remote_ai
 
 
 def enabled():
-    return (local_configured() and os.getenv('WEB_DEMO') == '1'
+    return remote_ai.enabled() or (local_configured() and os.getenv('WEB_DEMO') == '1'
             and os.getenv('LOCAL_AI_DEMO') == '1' and not os.getenv('DATABASE_URL'))
 
 
@@ -99,8 +100,10 @@ def request_model(report, language):
     if not LOCK.acquire(blocking=False): raise ValueError('Local AI busy')
     try:
         opener=urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
-        with opener.open(req,timeout=240) as response:
-            raw=json.loads(response.read(1000000))
+        if remote_ai.enabled(): raw=remote_ai.complete(payload)
+        else:
+            with opener.open(req,timeout=240) as response:
+                raw=json.loads(response.read(1000000))
         obj=json.loads(raw['choices'][0]['message']['content'])
         if not isinstance(obj,dict) or not isinstance(obj.get('task_ids'),list): raise ValueError('Invalid tasks')
         ids=list(dict.fromkeys(i for i in obj['task_ids'] if type(i) is int and i in options))[:5]

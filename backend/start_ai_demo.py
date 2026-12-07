@@ -2,7 +2,7 @@
 import os, asyncio, getpass, secrets
 from pathlib import Path
 os.chdir(Path(__file__).resolve().parent)
-for name in ('DATABASE_URL','FIREBASE_AUTH_ENABLED','FIREBASE_WEB_CONFIG','CLOUD_AI_ENABLED','CF_API_TOKEN'):
+for name in ('DATABASE_URL','FIREBASE_AUTH_ENABLED','FIREBASE_WEB_CONFIG','CLOUD_AI_ENABLED','CF_API_TOKEN','AI_REMOTE_DEMO','AI_REMOTE_KEY','AI_BRIDGE_PILOT'):
     os.environ.pop(name,None)
 os.environ.update(WEB_DEMO='1',LOCAL_AI_DEMO='1',LOCAL_LLM_ENABLED='1',DEMO_DB_PATH=str(Path.home()/'.sql_mentor_ai_demo.sqlite3'))
 import main

@@ -1,6 +1,7 @@
 """Teacher-only advisory grading. The model never writes official grades."""
 import json, os, urllib.request, threading
 import rag
+import remote_ai
 
 LOCK = threading.Lock()
 
@@ -14,9 +15,9 @@ LANG = {'ru':'Russian','kk':'Kazakh','en':'English'}
 def local_configured():
     # Public Render Docker image keeps LOCAL_LLM_ENABLED=0. The isolated demo
     # is allowed only without a connection to the real student database.
-    return os.getenv('LOCAL_LLM_ENABLED') == '1' and (
+    return remote_ai.enabled() or (os.getenv('LOCAL_LLM_ENABLED') == '1' and (
         os.getenv('WEB_DEMO') != '1' or (
-            os.getenv('LOCAL_AI_DEMO') == '1' and not os.getenv('DATABASE_URL')))
+            os.getenv('LOCAL_AI_DEMO') == '1' and not os.getenv('DATABASE_URL'))))
 
 
 def summarize(rows):
@@ -78,11 +79,13 @@ def request_model(task, sql, base, history, language):
     if not LOCK.acquire(blocking=False): raise ValueError('Local AI busy')
     try:
         opener=urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
-        with opener.open(req,timeout=240) as r: raw=json.loads(r.read(1000000))
+        if remote_ai.enabled(): raw=remote_ai.complete(payload)
+        else:
+            with opener.open(req,timeout=240) as r: raw=json.loads(r.read(1000000))
         result=parse(raw['choices'][0]['message']['content'],base,history)
         result['sources']=rag.citations(data['course_sources'])
         result.pop('history_note',None)
-        if history['count']:
+        if history['count'] and not remote_ai.enabled():
             try:
                 payload['messages']=[{'role':'system','content':'Reply in '+LANG.get(language,'Russian')+'. Explain the aggregate prior grades in 2 short sentences and suggest topics for practice. Do not assign scores or infer ability or intent. JSON only: {"history_note":"recommendation"}.'},{'role':'user','content':json.dumps(history)}]
                 payload['max_tokens']=220

@@ -26,6 +26,7 @@ import grade_export
 import progress_ai
 import chat_ai
 import ai_bridge
+import remote_ai
 from datetime import date
 from fastapi import Request
 from mysql_lab import run as run_lab
@@ -53,6 +54,8 @@ def password_hash(password, salt):
 
 @asynccontextmanager
 async def lifespan(app):
+    if os.getenv("AI_REMOTE_DEMO")=="1" and not remote_ai.enabled():
+        raise RuntimeError("Remote demo requires isolated SQLite, separate key, no Firebase or other AI mode")
     for attempt in range(30):
         try:
             with db() as c:
@@ -73,11 +76,34 @@ async def lifespan(app):
                 c.execute(nickname.SCHEMA)
                 if chat_ai.enabled(): c.execute(chat_ai.SCHEMA)
                 c.execute("INSERT IGNORE INTO platform_settings(id,llm_allowed) VALUES(1,TRUE)")
+            if remote_ai.enabled():
+                seed_remote_demo()
             break
         except (mysql.connector.Error, sqlite3.Error, psycopg.Error):
             if attempt == 29: raise
             time.sleep(2)
     yield
+
+def seed_remote_demo():
+    # Separate, disposable SQLite database only. Never reuse existing accounts.
+    passwords={role:os.getenv('AI_REMOTE_'+role.upper()+'_PASSWORD','') for role in ('teacher','student')}
+    if any(not 16<=len(p)<=128 for p in passwords.values()) or passwords['teacher']==passwords['student']:
+        raise RuntimeError('Set two different demo passwords (16–128 characters)')
+    with db() as c:
+        c.execute('SELECT email FROM users ORDER BY email'); emails=[r['email'] for r in c.fetchall()]
+        expected=['student@example.invalid','teacher@example.invalid']
+        if emails and emails!=expected: raise RuntimeError('Use a fresh isolated demo database')
+        if emails: return
+        c.execute('INSERT INTO learning_groups(name) VALUES(%s)',('Fictional remote demo',))
+        c.execute('SELECT id FROM learning_groups WHERE name=%s',('Fictional remote demo',)); gid=c.fetchone()['id']
+        for role in ('teacher','student'):
+            salt=secrets.token_hex(16); email=role+'@example.invalid'
+            c.execute('INSERT INTO users(name,email,salt,password_hash,role) VALUES(%s,%s,%s,%s,%s)',('Demo '+role,email,salt,password_hash(passwords[role],salt),role))
+            c.execute('SELECT id FROM users WHERE email=%s',(email,)); uid=c.fetchone()['id']
+            c.execute('INSERT INTO admin_user_state(user_id,blocked,group_id) VALUES(%s,%s,%s)',(uid,False,gid))
+            if role=='student':
+                c.execute('INSERT INTO practice_attempts(user_id,task_id,query_text,verdict) VALUES(%s,%s,%s,%s)',(uid,1,'SELECT id,name,score FROM students','correct'))
+
 
 app = FastAPI(title='SQL Mentor AI', lifespan=lifespan)
 
@@ -166,6 +192,7 @@ def firebase_login(data:FirebaseLogin):
 
 @app.post('/api/register',status_code=201)
 def register(data:Register):
+    if remote_ai.enabled(): raise HTTPException(403,'Registration disabled in isolated AI demo')
     if WEB_DEMO and not data.email.lower().endswith('@example.invalid'):
         raise HTTPException(422,'Для демо используйте вымышленный адрес вида student@example.invalid')
     if not data.name.strip(): raise HTTPException(422,'Введите имя')
@@ -329,6 +356,27 @@ def bridge_finish(data:BridgeResult,authorization:str|None=Header(default=None))
     if not ai_bridge.authorized(authorization): raise HTTPException(403,'Pilot unavailable')
     if not data.failed and not data.answer.strip(): raise HTTPException(422,'Empty answer')
     if not ai_bridge.PILOT.finish(data.job_id,data.answer,data.failed): raise HTTPException(409,'Test expired')
+    return {'ok':True}
+
+@app.get('/api/remote-ai/status')
+def remote_ai_status(authorization:str|None=Header(default=None)):
+    me(authorization)
+    return {'enabled':remote_ai.enabled() and llm_allowed(),'online':remote_ai.enabled() and llm_allowed() and remote_ai.QUEUE.online(),'busy':remote_ai.enabled() and remote_ai.QUEUE.busy()}
+
+@app.post('/api/remote-ai/poll')
+def remote_ai_poll(authorization:str|None=Header(default=None)):
+    if not remote_ai.authorized(authorization) or not llm_allowed(): raise HTTPException(403,'Remote demo unavailable')
+    return remote_ai.QUEUE.poll()
+
+class RemoteResult(BaseModel):
+    job_id:str=Field(pattern=r'^[a-f0-9]{32}$')
+    answer:str=Field(max_length=12000)
+    failed:bool=False
+
+@app.post('/api/remote-ai/finish')
+def remote_ai_finish(data:RemoteResult,authorization:str|None=Header(default=None)):
+    if not remote_ai.authorized(authorization) or not llm_allowed(): raise HTTPException(403,'Remote demo unavailable')
+    if not remote_ai.QUEUE.finish(data.job_id,data.answer,data.failed): raise HTTPException(409,'Request expired')
     return {'ok':True}
 
 @app.get('/api/teacher/students')
@@ -537,7 +585,10 @@ def generate_advice(user,task_id,sql,external,attempt_id=None,language="ru"):
         if external and not llm_allowed(): raise HTTPException(403,'Локальная LLM отключена администратором')
         if external: limit_local_ai(user['id'])
         try: result=advise(task,sql,external,language=language)
-        except ValueError as e: raise HTTPException(503,str(e))
+        except ValueError as e:
+            if not remote_ai.enabled(): raise HTTPException(503,str(e))
+            result=advise(task,sql,False,language=language)
+            result['local_status']='unavailable'
     with db() as c:
         c.execute('INSERT INTO mentor_ai_log(user_id,task_id,attempt_id,result_json) VALUES(%s,%s,%s,%s)',(user['id'],task_id,attempt_id,json.dumps(result,ensure_ascii=False)))
     return result

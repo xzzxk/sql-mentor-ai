@@ -3,6 +3,7 @@ import json, os, secrets, urllib.request, time
 from teacher_ai import NoRedirect, LOCK, LANG
 from progress_ai import enabled
 import rag
+import remote_ai
 
 SCHEMA = "CREATE TABLE IF NOT EXISTS tutor_chats (id VARCHAR(32) PRIMARY KEY, user_id INT NOT NULL, title VARCHAR(80) NOT NULL, messages_json TEXT NOT NULL, updated BIGINT NOT NULL, FOREIGN KEY(user_id) REFERENCES users(id))"
 MAX_CHATS=20
@@ -71,8 +72,10 @@ def request(task_id,language,history,question):
     req=urllib.request.Request('http://127.0.0.1:8080/v1/chat/completions',data=json.dumps(body).encode(),headers=headers,method='POST')
     if not LOCK.acquire(blocking=False): raise ValueError('Local AI busy')
     try:
-        with urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect()).open(req,timeout=180) as r:
-            answer=json.loads(r.read(1000000))['choices'][0]['message']['content']
+        if remote_ai.enabled(): answer=remote_ai.complete(body)['choices'][0]['message']['content']
+        else:
+            with urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect()).open(req,timeout=180) as r:
+                answer=json.loads(r.read(1000000))['choices'][0]['message']['content']
         if not isinstance(answer,str) or not answer.strip(): raise ValueError('Empty reply')
         return answer.strip()[:6000],sources
     finally: LOCK.release()
